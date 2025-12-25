@@ -1,0 +1,44 @@
+{
+  "_description": "Configuration for DNA sequence classification",
+  "_source": "Extracted from examples/use_case_2_sequence_classification.py",
+
+  "model": {
+    "name": "zhihan1996/DNABERT-2-117M",
+    "trust_remote_code": true,
+    "device": "auto"
+  },
+
+  "training": {
+    "epochs": 3,
+    "max_length": 100,
+    "batch_size_train": 8,
+    "batch_size_eval": 16,
+    "learning_rate": 2e-5,
+    "warmup_steps": 50,
+    "weight_decay": 0.01,
+    "fp16": true
+  },
+
+  "lora": {
+    "enabled": false,
+    "r": 8,
+    "lora_alpha": 32,
+    "lora_dropout": 0.05,
+    "target_modules": ["Wqkv", "dense"]
+  },
+
+  "output": {
+    "save_model": true,
+    "save_metrics": true,
+    "evaluation_strategy": "steps",
+    "eval_steps": 200,
+    "save_steps": 200,
+    "save_total_limit": 2
+  },
+
+  "data": {
+    "required_files": ["train.csv", "dev.csv", "test.csv"],
+    "required_columns": ["sequence", "label"],
+    "label_detection": "auto"
+  }
+}

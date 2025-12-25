@@ -1,0 +1,35 @@
+{
+  "_description": "Default configuration for all DNABERT-2 MCP scripts",
+  "_version": "1.0.0",
+
+  "model": {
+    "name": "zhihan1996/DNABERT-2-117M",
+    "trust_remote_code": true,
+    "device": "auto",
+    "cache_dir": null
+  },
+
+  "processing": {
+    "max_length": 512,
+    "batch_size": 16,
+    "pooling": "mean",
+    "device": "auto"
+  },
+
+  "output": {
+    "base_dir": "./results",
+    "create_dirs": true,
+    "overwrite": false
+  },
+
+  "logging": {
+    "level": "INFO",
+    "progress_interval": 10
+  },
+
+  "performance": {
+    "use_fp16": true,
+    "pin_memory": true,
+    "num_workers": 4
+  }
+}

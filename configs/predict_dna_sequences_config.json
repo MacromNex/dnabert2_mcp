@@ -1,0 +1,39 @@
+{
+  "_description": "Configuration for DNA sequence prediction",
+  "_source": "Extracted from examples/use_case_4_predict_sequence.py",
+
+  "model": {
+    "base_name": "zhihan1996/DNABERT-2-117M",
+    "default_num_labels": 2,
+    "trust_remote_code": true,
+    "device": "auto"
+  },
+
+  "prediction": {
+    "max_length": 512,
+    "batch_size": 16,
+    "include_probabilities": true,
+    "confidence_threshold": 0.5
+  },
+
+  "processing": {
+    "fallback_to_base": true,
+    "truncate_display": 100,
+    "progress_interval": 10
+  },
+
+  "output": {
+    "format": "csv",
+    "include_sequence": true,
+    "include_confidence": true,
+    "include_probabilities": true,
+    "include_accuracy": true,
+    "truncate_sequence_display": true
+  },
+
+  "evaluation": {
+    "compute_accuracy": true,
+    "compute_per_class_accuracy": true,
+    "compute_confidence_stats": true
+  }
+}

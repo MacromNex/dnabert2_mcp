@@ -1,0 +1,64 @@
+{
+  "test_date": "2025-12-24T02:53:22.919003",
+  "server_path": "/home/xux/Desktop/NucleicMCP/NucleicMCP/tool-mcps/dnabert2_mcp/src/server.py",
+  "tests": {
+    "server_startup": {
+      "status": "passed",
+      "output": "SUCCESS\n",
+      "error": "",
+      "notes": "Server imports and initializes correctly",
+      "timestamp": "2025-12-24T02:53:24.019702"
+    },
+    "job_manager_init": {
+      "status": "passed",
+      "output": "Jobs: 1\n",
+      "error": "",
+      "notes": "Job manager initializes and can list jobs",
+      "timestamp": "2025-12-24T02:53:24.128451"
+    },
+    "test_data_files": {
+      "status": "passed",
+      "output": "Found: ['dev.csv', 'test.csv', 'train.csv']",
+      "error": "",
+      "notes": "All test data files present in /home/xux/Desktop/NucleicMCP/NucleicMCP/tool-mcps/dnabert2_mcp/examples/data",
+      "timestamp": "2025-12-24T02:53:24.128733"
+    },
+    "tool_count": {
+      "status": "failed",
+      "output": "Tool count: 0",
+      "error": "",
+      "notes": "Found 0 tools (expected 20-30)",
+      "timestamp": "2025-12-24T02:53:25.204275"
+    },
+    "mcp_registration": {
+      "status": "passed",
+      "output": "NucleicMCP/NucleicMCP/tool-mcps/dnabert_mcp/env/bin/python /home/xux/Desktop/NucleicMCP/NucleicMCP/tool-mcps/dnabert_mcp/src/server.py - \u2713 Connected\nDNABERT_2: /home/xux/miniforge3/envs/nucleic-mcp/bin/python /home/xux/Desktop/NucleicMCP/NucleicMCP/tool-mcps/dnabert2_mcp/src/server.py - \u2713 Connected\n",
+      "error": "",
+      "notes": "DNABERT_2 server registered and connected",
+      "timestamp": "2025-12-24T02:53:29.262177"
+    },
+    "extract_embeddings": {
+      "status": "failed",
+      "output": "                     other=0.0)\n        qk = tl.zeros([BLOCK_M, BLOCK_N], dtype=tl.float32)\n        qk += tl.dot(q, k, trans_b=True)\n              ^\ndot() got an unexpected keyword argument 'trans_b'\n",
+      "error": "6/DNABERT-2-117M and are newly initialized: ['pooler.dense.bias', 'pooler.dense.weight']\nYou should probably TRAIN this model on a down-stream task to be able to use it for predictions and inference.\n",
+      "notes": "Tool execution failed",
+      "timestamp": "2025-12-24T02:53:38.714925"
+    },
+    "submit_job_workflow": {
+      "status": "passed",
+      "output": "Job ID: 8e3a6a1e..., Status: pending",
+      "error": "",
+      "notes": "Job 8e3a6a1e submitted with status: pending",
+      "timestamp": "2025-12-24T02:53:40.918593"
+    }
+  },
+  "issues": [],
+  "summary": {
+    "total_tests": 7,
+    "passed": 5,
+    "failed": 2,
+    "pass_rate": "71.4%",
+    "ready_for_production": false
+  },
+  "tool_count": 0
+}

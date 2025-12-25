@@ -1,0 +1,11 @@
+{
+  "setup_commands": [
+    "(command -v mamba >/dev/null 2>&1 && mamba create -p ./env python=3.10 pip -y) || (command -v conda >/dev/null 2>&1 && conda create -p ./env python=3.10 pip -y) || (echo \"Warning: Neither mamba nor conda found, creating venv instead\" && python3 -m venv ./env)",
+    "./env/bin/pip install fastmcp loguru pandas numpy tqdm PyYAML",
+    "(command -v mamba >/dev/null 2>&1 && mamba create -p ./env_py3.8 python=3.8 -y) || (command -v conda >/dev/null 2>&1 && conda create -p ./env_py3.8 python=3.8 -y) || (echo \"Warning: Neither mamba nor conda found, creating secondary venv instead\" && python3.8 -m venv ./env_py3.8)",
+    "./env_py3.8/bin/pip install torch==1.13.1+cu117 transformers==4.29.2 -f https://download.pytorch.org/whl/cu117",
+    "./env_py3.8/bin/pip install peft omegaconf evaluate accelerate scikit-learn einops",
+    "./env_py3.8/bin/pip install numpy==1.24.4 pandas==2.0.3 matplotlib seaborn",
+    "./env/bin/pip install --ignore-installed fastmcp"
+  ]
+}

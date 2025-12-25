@@ -1,0 +1,371 @@
+{
+  "project_name": "DNABERT_2",
+  "description": "Comprehensive DNA sequence analysis using DNABERT-2 with Model Context Protocol support. Provides embedding extraction, sequence classification, similarity analysis, and prediction tasks through both synchronous and asynchronous APIs.",
+  "version": "1.0.0",
+  "created_date": "2025-12-24",
+  "features": [
+    "DNA Sequence Embedding Extraction - Extract 768-dimensional embeddings using DNABERT-2",
+    "Sequence Classification - Fine-tune models for binary/multi-class DNA sequence classification",
+    "Similarity Analysis - Compute sequence similarity with clustering and visualization",
+    "Sequence Prediction - Make predictions using trained DNABERT-2 models",
+    "Batch Processing - Handle large-scale datasets with background job management",
+    "Mock Implementation - Fallback system for testing and development"
+  ],
+  "environments": {
+    "main": {
+      "path": "./env",
+      "python": "3.10",
+      "purpose": "MCP server and utilities",
+      "dependencies": ["fastmcp", "loguru", "pandas", "numpy", "tqdm", "PyYAML"]
+    },
+    "legacy": {
+      "path": "./env_py3.8",
+      "python": "3.8",
+      "purpose": "DNABERT-2 models and ML processing",
+      "dependencies": ["torch==1.13.1+cu117", "transformers==4.29.2", "peft", "scikit-learn"]
+    }
+  },
+  "tools": [
+    {
+      "name": "get_job_status",
+      "type": "job_management",
+      "description": "Check job progress and status",
+      "example_prompt": "Get job status for job_id 'abc123'"
+    },
+    {
+      "name": "get_job_result",
+      "type": "job_management",
+      "description": "Get results of completed job",
+      "example_prompt": "Get job result for job_id 'abc123'"
+    },
+    {
+      "name": "get_job_log",
+      "type": "job_management",
+      "description": "View job execution logs",
+      "example_prompt": "Get job log for job_id 'abc123' with tail 20"
+    },
+    {
+      "name": "cancel_job",
+      "type": "job_management",
+      "description": "Cancel running job",
+      "example_prompt": "Cancel job 'abc123'"
+    },
+    {
+      "name": "list_jobs",
+      "type": "job_management",
+      "description": "List all submitted jobs",
+      "example_prompt": "List all running jobs"
+    },
+    {
+      "name": "extract_dna_embeddings",
+      "type": "sync",
+      "description": "Extract DNA embeddings using DNABERT-2 (basic)",
+      "runtime": "30s - 5min",
+      "mock_available": true,
+      "example_prompt": "Use extract_dna_embeddings with input_file \"@examples/data/dev.csv\" and pooling \"mean\""
+    },
+    {
+      "name": "extract_dna_embeddings_v2",
+      "type": "sync",
+      "description": "Extract DNA embeddings (enhanced with memory estimation)",
+      "runtime": "30s - 5min",
+      "mock_available": true,
+      "example_prompt": "Use extract_dna_embeddings_v2 with input_file \"@examples/data/dev.csv\" and estimate_memory true"
+    },
+    {
+      "name": "analyze_sequence_similarity",
+      "type": "sync",
+      "description": "Analyze sequence similarity with clustering and visualization",
+      "runtime": "2-10min",
+      "mock_available": true,
+      "example_prompt": "Use analyze_sequence_similarity with input_file \"@examples/data/dev.csv\", metric \"cosine\", clusters 3, and visualize true"
+    },
+    {
+      "name": "predict_dna_sequences",
+      "type": "sync",
+      "description": "Make predictions using trained DNABERT-2 models",
+      "runtime": "30s - 5min",
+      "mock_available": true,
+      "example_prompt": "Use predict_dna_sequences with input_file \"@examples/data/test.csv\" and output_file \"results/predictions.csv\""
+    },
+    {
+      "name": "classify_dna_sequences",
+      "type": "sync",
+      "description": "Fine-tune DNABERT-2 for classification (redirects to submit)",
+      "runtime": ">10min",
+      "mock_available": false,
+      "example_prompt": "Use classify_dna_sequences with input_dir \"@examples/data\" and epochs 3"
+    },
+    {
+      "name": "submit_dna_classification",
+      "type": "submit",
+      "description": "Background DNA classification training",
+      "runtime": "10-60min",
+      "example_prompt": "Submit DNA classification training for dataset in \"@examples/data\" with epochs 5, use_lora true, and job_name \"my_training_job\""
+    },
+    {
+      "name": "submit_sequence_similarity",
+      "type": "submit",
+      "description": "Background sequence similarity analysis",
+      "runtime": ">10min",
+      "example_prompt": "Submit sequence similarity for \"@examples/data/dev.csv\" with job_name \"similarity_analysis\""
+    },
+    {
+      "name": "submit_dna_prediction",
+      "type": "submit",
+      "description": "Background DNA sequence prediction",
+      "runtime": ">10min",
+      "example_prompt": "Submit DNA prediction for \"@examples/data/test.csv\" with job_name \"batch_prediction\""
+    },
+    {
+      "name": "submit_dna_embeddings",
+      "type": "submit",
+      "description": "Background DNA embeddings for large datasets",
+      "runtime": ">10min",
+      "example_prompt": "Submit DNA embeddings for \"@examples/data/train.csv\" with job_name \"large_embeddings\""
+    },
+    {
+      "name": "submit_dna_embeddings_v2",
+      "type": "submit",
+      "description": "Enhanced background embeddings extraction",
+      "runtime": ">10min",
+      "example_prompt": "Submit enhanced DNA embeddings for \"@examples/data/train.csv\" with validate_sequences true"
+    },
+    {
+      "name": "submit_batch_dna_embeddings",
+      "type": "submit",
+      "description": "Batch embeddings extraction for multiple files",
+      "runtime": ">10min",
+      "example_prompt": "Submit batch embeddings extraction for files: [\"@examples/data/train.csv\", \"@examples/data/dev.csv\", \"@examples/data/test.csv\"]"
+    },
+    {
+      "name": "submit_batch_sequence_analysis",
+      "type": "submit",
+      "description": "Comprehensive batch sequence analysis",
+      "runtime": ">10min",
+      "example_prompt": "Submit batch sequence analysis for files: [\"@examples/data/train.csv\", \"@examples/data/test.csv\"]"
+    },
+    {
+      "name": "generate_dna_sequences",
+      "type": "planned",
+      "description": "DNA sequence generation with Evo2",
+      "example_prompt": "Generate DNA sequences with prompts [\"promoter sequence\"]"
+    },
+    {
+      "name": "predict_variant_effects",
+      "type": "planned",
+      "description": "Variant pathogenicity prediction",
+      "example_prompt": "Predict variant effects for variants_file \"variants.csv\""
+    },
+    {
+      "name": "score_sequences",
+      "type": "planned",
+      "description": "Large-scale sequence scoring",
+      "example_prompt": "Score sequences in \"sequences.fasta\""
+    },
+    {
+      "name": "submit_phage_genome_design",
+      "type": "planned",
+      "description": "Novel phage genome design",
+      "example_prompt": "Submit phage genome design with reference_file \"reference.fasta\""
+    },
+    {
+      "name": "submit_batch_dna_generation",
+      "type": "planned",
+      "description": "Batch DNA generation",
+      "example_prompt": "Submit batch DNA generation with prompt_files [\"prompts1.txt\", \"prompts2.txt\"]"
+    }
+  ],
+  "scripts": [
+    {
+      "name": "extract_dna_embeddings.py",
+      "description": "Extract DNA sequence embeddings using DNABERT-2",
+      "runtime": "30s - 5min",
+      "example_command": "python scripts/extract_dna_embeddings.py --input examples/data/dev.csv --output results/embeddings.npy --pooling mean"
+    },
+    {
+      "name": "analyze_sequence_similarity.py",
+      "description": "Analyze DNA sequence similarity with clustering and visualization",
+      "runtime": "2-10min",
+      "example_command": "python scripts/analyze_sequence_similarity.py --input examples/data/dev.csv --metric cosine --clusters 2 --visualize"
+    },
+    {
+      "name": "predict_dna_sequences.py",
+      "description": "Make predictions using trained DNABERT-2 models",
+      "runtime": "30s - 5min",
+      "example_command": "python scripts/predict_dna_sequences.py --input examples/data/test.csv --model_path results/trained_model --output results/predictions.csv"
+    },
+    {
+      "name": "classify_dna_sequences.py",
+      "description": "Fine-tune DNABERT-2 for DNA sequence classification",
+      "runtime": "10-60min",
+      "example_command": "python scripts/classify_dna_sequences.py --input examples/data --output results/classification --epochs 3 --use_lora"
+    },
+    {
+      "name": "extract_dna_embeddings_mock.py",
+      "description": "Mock fallback implementation for testing",
+      "runtime": "<30s",
+      "example_command": "python scripts/extract_dna_embeddings_mock.py --input examples/data/dev.csv"
+    }
+  ],
+  "demo_data": [
+    {
+      "file": "train.csv",
+      "description": "Training data with binary labels for DNA sequence classification",
+      "sequences": 100,
+      "format": "sequence,label",
+      "used_by": ["classification training", "batch processing", "model evaluation"]
+    },
+    {
+      "file": "dev.csv",
+      "description": "Validation data with binary labels for testing and validation",
+      "sequences": 15,
+      "format": "sequence,label",
+      "used_by": ["testing", "validation", "quick examples", "embeddings extraction"]
+    },
+    {
+      "file": "test.csv",
+      "description": "Test data with binary labels for model evaluation",
+      "sequences": 100,
+      "format": "sequence,label",
+      "used_by": ["model evaluation", "prediction", "batch testing"]
+    }
+  ],
+  "configs": [
+    {
+      "file": "default_config.json",
+      "description": "Base configuration for all DNABERT-2 MCP scripts",
+      "parameters": {
+        "model": "zhihan1996/DNABERT-2-117M",
+        "device": "auto",
+        "max_length": 512,
+        "batch_size": 16,
+        "pooling": "mean"
+      }
+    },
+    {
+      "file": "extract_dna_embeddings_config.json",
+      "description": "Embedding extraction specific settings",
+      "parameters": {
+        "pooling": "cls",
+        "batch_size": 32,
+        "device": "auto",
+        "kmer": 6
+      }
+    },
+    {
+      "file": "classify_dna_sequences_config.json",
+      "description": "Training and LoRA configuration for classification",
+      "parameters": {
+        "epochs": 3,
+        "learning_rate": 2e-5,
+        "use_lora": false,
+        "batch_size_train": 8
+      }
+    },
+    {
+      "file": "analyze_sequence_similarity_config.json",
+      "description": "Similarity metrics and clustering configuration",
+      "parameters": {
+        "metric": "cosine",
+        "pooling": "mean",
+        "clusters": 2,
+        "visualize": false
+      }
+    },
+    {
+      "file": "predict_dna_sequences_config.json",
+      "description": "Prediction and evaluation settings",
+      "parameters": {
+        "device": "auto",
+        "max_length": 512,
+        "batch_size": 16
+      }
+    }
+  ],
+  "installation": {
+    "package_manager": "mamba (preferred) or conda",
+    "environments_required": 2,
+    "main_environment": {
+      "python": "3.10+",
+      "purpose": "MCP server",
+      "path": "./env"
+    },
+    "legacy_environment": {
+      "python": "3.8",
+      "purpose": "DNABERT-2 models",
+      "path": "./env_py3.8"
+    },
+    "disk_space": "~2GB for models and environments"
+  },
+  "mcp_integration": {
+    "server_file": "src/server.py",
+    "total_tools": 26,
+    "job_management_tools": 5,
+    "sync_tools": 9,
+    "submit_tools": 12,
+    "installation_methods": ["fastmcp", "claude mcp add", "settings.json"],
+    "claude_code_compatible": true,
+    "gemini_cli_compatible": true
+  },
+  "examples": [
+    {
+      "name": "Basic DNA Embedding Extraction",
+      "goal": "Extract embeddings from DNA sequences for downstream analysis",
+      "script_command": "python scripts/extract_dna_embeddings.py --input examples/data/dev.csv --output results/embeddings/ --pooling mean",
+      "mcp_prompt": "Use extract_dna_embeddings to process @examples/data/dev.csv with pooling \"mean\" and save results to results/embeddings/",
+      "expected_output": "Embeddings shape: (15, 768) for 15 sequences in dev.csv"
+    },
+    {
+      "name": "Sequence Classification Training",
+      "goal": "Train a DNABERT-2 model for binary DNA sequence classification",
+      "script_command": "python scripts/classify_dna_sequences.py --input examples/data --output results/classification --epochs 3 --use_lora",
+      "mcp_prompt": "Submit DNA classification training for dataset in @examples/data with epochs 3, use_lora true, and output_dir \"results/classification\"",
+      "expected_output": "Trained model files in results/classification/ with training metrics"
+    },
+    {
+      "name": "Sequence Similarity Analysis",
+      "goal": "Analyze similarity between DNA sequences with clustering",
+      "script_command": "python scripts/analyze_sequence_similarity.py --input examples/data/dev.csv --metric cosine --clusters 2 --visualize",
+      "mcp_prompt": "Use analyze_sequence_similarity on @examples/data/dev.csv with metric \"cosine\", clusters 2, and visualize true",
+      "expected_output": "Similarity matrix (15x15) for pairwise comparisons and cluster assignments"
+    },
+    {
+      "name": "Batch Processing Workflow",
+      "goal": "Process multiple datasets in parallel",
+      "mcp_prompt": "Submit batch embeddings extraction for files: [\"@examples/data/train.csv\", \"@examples/data/dev.csv\", \"@examples/data/test.csv\"]",
+      "expected_output": "Job tracking with embeddings for all input files"
+    }
+  ],
+  "performance_guidelines": {
+    "sync_apis": {
+      "use_when": ["<100 sequences", "<10 minutes runtime", "immediate results needed", "interactive exploration"],
+      "memory_limit": "<1,000 sequences"
+    },
+    "submit_apis": {
+      "use_when": [">100 sequences", ">10 minutes runtime", "model training", "batch processing", "large-scale analysis"],
+      "memory_ranges": ["1,000-10,000 sequences with monitoring", ">10,000 sequences with batch processing"]
+    },
+    "device_recommendations": {
+      "cpu": "Works but slower, use batch_size=8",
+      "gpu": "Recommended for faster processing, use batch_size=32",
+      "memory_limited": "Use extract_dna_embeddings_v2 with estimate_memory=true first"
+    }
+  },
+  "troubleshooting": {
+    "common_issues": [
+      "Environment not found - recreate environments",
+      "Import errors - verify installation in correct environment",
+      "Server not found in Claude Code - check MCP registration",
+      "Job stuck in pending - check job directory and metadata",
+      "Mock implementation activated - normal when DNABERT-2 has compatibility issues",
+      "CUDA out of memory - reduce batch_size or use CPU",
+      "Model download issues - check internet connection and disk space"
+    ],
+    "mock_fallback": {
+      "purpose": "Ensures MCP server functionality for testing/demonstration",
+      "features": ["Generates realistic 768-dimensional embeddings", "Preserves sequence count and metadata", "Simulates processing time"],
+      "when_activated": "When DNABERT-2 model has Triton compatibility issues"
+    }
+  }
+}
