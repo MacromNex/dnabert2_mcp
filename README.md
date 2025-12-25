@@ -1,0 +1,731 @@
+# DNABERT_2 MCP
+
+> Comprehensive DNA sequence analysis using DNABERT-2 with Model Context Protocol support
+
+## Table of Contents
+- [Overview](#overview)
+- [Installation](#installation)
+- [Local Usage (Scripts)](#local-usage-scripts)
+- [MCP Server Installation](#mcp-server-installation)
+- [Using with Claude Code](#using-with-claude-code)
+- [Using with Gemini CLI](#using-with-gemini-cli)
+- [Available Tools](#available-tools)
+- [Examples](#examples)
+- [Troubleshooting](#troubleshooting)
+
+## Overview
+
+This MCP server provides comprehensive tools for DNA sequence analysis using the DNABERT-2 model. It enables embedding extraction, sequence classification, similarity analysis, and prediction tasks through both synchronous (immediate) and asynchronous (background) APIs.
+
+### Features
+- **DNA Sequence Embedding Extraction**: Extract 768-dimensional embeddings using DNABERT-2
+- **Sequence Classification**: Fine-tune models for binary/multi-class DNA sequence classification
+- **Similarity Analysis**: Compute sequence similarity with clustering and visualization
+- **Sequence Prediction**: Make predictions using trained DNABERT-2 models
+- **Batch Processing**: Handle large-scale datasets with background job management
+- **Mock Implementation**: Fallback system for testing and development
+
+### Directory Structure
+```
+./
+├── README.md               # This file
+├── env/                    # Main MCP environment (Python 3.10)
+├── env_py3.8/              # Legacy DNABERT-2 environment (Python 3.8)
+├── src/
+│   ├── server.py           # MCP server with 26 tools
+│   └── jobs/               # Job management system
+├── scripts/
+│   ├── extract_dna_embeddings.py      # DNA embeddings extraction
+│   ├── extract_dna_embeddings_mock.py # Mock fallback implementation
+│   ├── analyze_sequence_similarity.py # Sequence similarity analysis
+│   ├── predict_dna_sequences.py       # DNA sequence prediction
+│   ├── classify_dna_sequences.py      # Model fine-tuning
+│   └── lib/                # Shared utilities
+├── examples/
+│   ├── data/               # Demo CSV files (train, dev, test)
+│   └── models/             # Example model directory
+├── configs/                # Configuration files
+├── tests/                  # Integration tests
+└── repo/                   # Original DNABERT-2 repository
+```
+
+---
+
+## Installation
+
+### Prerequisites
+- Conda or Mamba (mamba recommended for faster installation)
+- Python 3.10+ (for MCP server)
+- Python 3.8 (for DNABERT-2 models)
+- ~2GB disk space for models and environments
+
+### Create Environments
+
+The project uses a dual-environment setup to handle compatibility requirements:
+
+```bash
+# Navigate to the MCP directory
+cd /home/xux/Desktop/NucleicMCP/NucleicMCP/tool-mcps/dnabert2_mcp
+
+# Determine package manager (prefer mamba over conda)
+if command -v mamba &> /dev/null; then
+    PKG_MGR="mamba"
+else
+    PKG_MGR="conda"
+fi
+echo "Using package manager: $PKG_MGR"
+
+# Main environment for MCP server (Python 3.10)
+$PKG_MGR create -p ./env python=3.10 pip -y
+
+# Activate main environment
+eval "$($PKG_MGR shell hook --shell bash)"
+$PKG_MGR activate ./env
+
+# Install MCP dependencies
+pip install fastmcp loguru pandas numpy tqdm PyYAML
+
+# Legacy environment for DNABERT-2 (Python 3.8)
+$PKG_MGR create -p ./env_py3.8 python=3.8 -y
+$PKG_MGR activate ./env_py3.8
+
+# Install DNABERT-2 dependencies
+pip install torch==1.13.1+cu117 transformers==4.29.2 -f https://download.pytorch.org/whl/cu117
+pip install peft omegaconf evaluate accelerate scikit-learn einops
+pip install numpy==1.24.4 pandas==2.0.3 matplotlib seaborn
+```
+
+---
+
+## Local Usage (Scripts)
+
+You can use the scripts directly without MCP for local processing.
+
+### Available Scripts
+
+| Script | Description | Runtime | Example |
+|--------|-------------|---------|---------|
+| `extract_dna_embeddings.py` | Extract DNA embeddings using DNABERT-2 | 30s - 5min | See below |
+| `analyze_sequence_similarity.py` | Analyze sequence similarity with clustering | 2-10min | See below |
+| `predict_dna_sequences.py` | Make predictions with trained models | 30s - 5min | See below |
+| `classify_dna_sequences.py` | Fine-tune DNABERT-2 for classification | 10-60min | See below |
+
+### Script Examples
+
+#### DNA Embedding Extraction
+
+```bash
+# Activate DNABERT-2 environment
+mamba activate ./env_py3.8
+
+# Extract embeddings from single sequence
+python scripts/extract_dna_embeddings.py \
+  --sequence "ACGTTAGCATCGGATCTATCTATCGACACTTGGTTATCGATCTACGAGCATCTCGTTAGC" \
+  --pooling mean \
+  --device auto
+
+# Extract embeddings from CSV file
+python scripts/extract_dna_embeddings.py \
+  --input examples/data/dev.csv \
+  --output results/embeddings.npy \
+  --config configs/extract_dna_embeddings_config.json
+```
+
+**Parameters:**
+- `--input, -i`: Path to CSV file with 'sequence' column (required for batch)
+- `--sequence, -s`: Single DNA sequence string (required for single)
+- `--output, -o`: Output file path for embeddings (default: prints to stdout)
+- `--config, -c`: Configuration file (optional)
+- `--pooling`: Pooling strategy - "cls", "mean", "max" (default: "cls")
+- `--device`: Device to use - "auto", "cuda", "cpu" (default: "auto")
+
+#### Sequence Similarity Analysis
+
+```bash
+# Analyze similarity in CSV file
+python scripts/analyze_sequence_similarity.py \
+  --input examples/data/dev.csv \
+  --metric cosine \
+  --clusters 2 \
+  --visualize \
+  --output results/similarity/
+
+# Pairwise comparison of two sequences
+python scripts/analyze_sequence_similarity.py \
+  --seq1 "ACGTTAGCATCGGATCTATCTATCGACACTTGGTTATC" \
+  --seq2 "ACGTTCGCATCGGATCTATCTATCGACACTTGGTTATC" \
+  --metric cosine
+```
+
+**Parameters:**
+- `--input, -i`: CSV file with 'sequence' column (optional)
+- `--seq1, --seq2`: Two sequences for pairwise comparison (optional)
+- `--metric`: Similarity metric - "cosine", "euclidean" (default: "cosine")
+- `--clusters`: Number of K-means clusters (default: 2)
+- `--visualize`: Create PCA visualization plots (flag)
+
+#### DNA Sequence Prediction
+
+```bash
+# Predict single sequence
+python scripts/predict_dna_sequences.py \
+  --sequence "ACGTTAGCATCGGATCTATCTATCGACACTTGGTTATC" \
+  --model_path results/trained_model \
+  --device auto
+
+# Batch prediction
+python scripts/predict_dna_sequences.py \
+  --input examples/data/test.csv \
+  --model_path results/trained_model \
+  --output results/predictions.csv
+```
+
+#### DNA Sequence Classification (Model Training)
+
+```bash
+# Train classification model with LoRA
+python scripts/classify_dna_sequences.py \
+  --input examples/data \
+  --output results/classification \
+  --epochs 3 \
+  --use_lora \
+  --learning_rate 2e-5
+```
+
+---
+
+## MCP Server Installation
+
+### Option 1: Using fastmcp (Recommended)
+
+```bash
+# Activate main environment
+mamba activate ./env
+
+# Install MCP server for Claude Code
+fastmcp install src/server.py --name DNABERT_2
+```
+
+### Option 2: Manual Installation for Claude Code
+
+```bash
+# Add MCP server to Claude Code
+claude mcp add DNABERT_2 -- $(pwd)/env/bin/python $(pwd)/src/server.py
+
+# Verify installation
+claude mcp list
+```
+
+### Option 3: Configure in settings.json
+
+Add to `~/.claude/settings.json`:
+
+```json
+{
+  "mcpServers": {
+    "DNABERT_2": {
+      "command": "/home/xux/Desktop/NucleicMCP/NucleicMCP/tool-mcps/dnabert2_mcp/env/bin/python",
+      "args": ["/home/xux/Desktop/NucleicMCP/NucleicMCP/tool-mcps/dnabert2_mcp/src/server.py"]
+    }
+  }
+}
+```
+
+---
+
+## Using with Claude Code
+
+After installing the MCP server, you can use it directly in Claude Code.
+
+### Quick Start
+
+```bash
+# Start Claude Code
+claude
+```
+
+### Example Prompts
+
+#### Tool Discovery
+```
+What tools are available from DNABERT_2?
+```
+
+#### Basic DNA Embedding Extraction
+```
+Use extract_dna_embeddings with input file @examples/data/dev.csv
+```
+
+#### Sequence Similarity Analysis with Visualization
+```
+Use analyze_sequence_similarity on @examples/data/dev.csv with metric "cosine", clusters 3, and visualize set to true
+```
+
+#### Long-Running Training Task
+```
+Submit DNA classification training for dataset in @examples/data using submit_dna_classification with epochs 5 and use_lora true
+Then check the job status
+```
+
+#### Batch Processing Multiple Files
+```
+Submit batch embeddings extraction for files:
+- @examples/data/train.csv
+- @examples/data/dev.csv
+- @examples/data/test.csv
+```
+
+### Using @ References
+
+In Claude Code, use `@` to reference files and directories:
+
+| Reference | Description |
+|-----------|-------------|
+| `@examples/data/dev.csv` | Reference a specific data file |
+| `@configs/default_config.json` | Reference a configuration file |
+| `@results/` | Reference output directory |
+
+---
+
+## Using with Gemini CLI
+
+### Configuration
+
+Add to `~/.gemini/settings.json`:
+
+```json
+{
+  "mcpServers": {
+    "DNABERT_2": {
+      "command": "/home/xux/Desktop/NucleicMCP/NucleicMCP/tool-mcps/dnabert2_mcp/env/bin/python",
+      "args": ["/home/xux/Desktop/NucleicMCP/NucleicMCP/tool-mcps/dnabert2_mcp/src/server.py"]
+    }
+  }
+}
+```
+
+### Example Prompts
+
+```bash
+# Start Gemini CLI
+gemini
+
+# Example prompts (same patterns as Claude Code)
+> What tools are available from DNABERT_2?
+> Use extract_dna_embeddings with file examples/data/dev.csv
+> Submit long-running classification training for examples/data
+```
+
+---
+
+## Available Tools
+
+The MCP server provides **26 tools** across multiple categories:
+
+### Job Management Tools (5 tools)
+
+| Tool | Description | Parameters |
+|------|-------------|------------|
+| `get_job_status` | Check job progress | job_id (str) |
+| `get_job_result` | Get completed job results | job_id (str) |
+| `get_job_log` | View job execution logs | job_id (str), tail (int=50) |
+| `cancel_job` | Cancel running job | job_id (str) |
+| `list_jobs` | List all jobs | status (str, optional) |
+
+### Synchronous Tools (Fast Operations < 10 min)
+
+| Tool | Description | Est. Runtime | Mock Available |
+|------|-------------|--------------|----------------|
+| `extract_dna_embeddings` | Extract DNA embeddings (basic) | 30s - 5min | ✅ Yes |
+| `extract_dna_embeddings_v2` | Extract embeddings (enhanced) | 30s - 5min | ✅ Yes |
+| `analyze_sequence_similarity` | Sequence similarity analysis | 2-10min | ✅ Yes |
+| `predict_dna_sequences` | DNA sequence prediction | 30s - 5min | ✅ Yes |
+| `classify_dna_sequences` | Model training (redirects to submit) | >10min | Redirects |
+
+#### extract_dna_embeddings
+
+Extract 768-dimensional embeddings from DNA sequences using DNABERT-2.
+
+**Parameters:**
+- `input_file` (str, required): Path to TSV file with 'sequence' column
+- `output_file` (str, optional): Output directory to save results
+- `batch_size` (int, default=32): Batch size for processing
+- `pooling` (str, default="cls"): Pooling strategy ("cls", "mean", "max")
+- `kmer` (int, default=6): K-mer size for DNABERT (3, 4, 5, or 6)
+- `max_seq_length` (int, default=100): Maximum sequence length
+- `device` (str, default="auto"): Device ("auto", "cuda", "cpu")
+
+**Example:**
+```
+Use extract_dna_embeddings with input_file "@examples/data/dev.csv" and pooling "mean"
+```
+
+#### analyze_sequence_similarity
+
+Analyze similarity between DNA sequences with clustering and visualization options.
+
+**Parameters:**
+- `input_file` (str, optional): CSV file with 'sequence' column
+- `seq1, seq2` (str, optional): Two sequences for pairwise comparison
+- `metric` (str, default="cosine"): Similarity metric ("cosine", "euclidean")
+- `clusters` (int, default=2): Number of K-means clusters
+- `visualize` (bool, default=False): Create PCA visualization
+
+**Example:**
+```
+Use analyze_sequence_similarity with input_file "@examples/data/dev.csv", metric "cosine", clusters 3, and visualize true
+```
+
+### Submit Tools (Long Operations > 10 min)
+
+| Tool | Description | Est. Runtime |
+|------|-------------|--------------|
+| `submit_dna_classification` | Background model training | 10-60min |
+| `submit_sequence_similarity` | Background similarity analysis | >10min |
+| `submit_dna_prediction` | Background prediction | >10min |
+| `submit_dna_embeddings` | Background embeddings (large datasets) | >10min |
+| `submit_dna_embeddings_v2` | Enhanced background embeddings | >10min |
+| `submit_batch_dna_embeddings` | Batch embeddings extraction | >10min |
+| `submit_batch_sequence_analysis` | Comprehensive batch analysis | >10min |
+
+#### submit_dna_classification
+
+Submit DNA sequence classification training for background processing.
+
+**Parameters:**
+- `input_dir` (str, required): Directory with train.csv, dev.csv, test.csv
+- `output_dir` (str, optional): Path to save model and results
+- `epochs` (int, default=3): Number of training epochs
+- `max_length` (int, default=100): Maximum sequence length
+- `use_lora` (bool, default=False): Use LoRA for efficient fine-tuning
+- `batch_size_train` (int, default=8): Training batch size
+- `learning_rate` (float, default=2e-5): Learning rate
+- `job_name` (str, optional): Optional name for tracking
+
+**Example:**
+```
+Submit DNA classification training for dataset in "@examples/data" with epochs 5, use_lora true, and job_name "my_training_job"
+```
+
+### Planned Tools (API Ready, Implementation Planned)
+
+| Tool | Description |
+|------|-------------|
+| `generate_dna_sequences` | DNA sequence generation with Evo2 |
+| `predict_variant_effects` | Variant pathogenicity prediction |
+| `score_sequences` | Large-scale sequence scoring |
+| `submit_phage_genome_design` | Novel phage genome design |
+| `submit_batch_dna_generation` | Batch DNA generation |
+
+---
+
+## Examples
+
+### Example 1: Basic DNA Embedding Extraction
+
+**Goal:** Extract embeddings from DNA sequences for downstream analysis
+
+**Using Script:**
+```bash
+mamba activate ./env_py3.8
+python scripts/extract_dna_embeddings.py \
+  --input examples/data/dev.csv \
+  --output results/embeddings/ \
+  --pooling mean
+```
+
+**Using MCP (in Claude Code):**
+```
+Use extract_dna_embeddings to process @examples/data/dev.csv with pooling "mean" and save results to results/embeddings/
+```
+
+**Expected Output:**
+- Embeddings shape: (15, 768) for 15 sequences in dev.csv
+- Saved as .npy file with metadata
+- Processing time: ~30 seconds with mock implementation
+
+### Example 2: Sequence Classification Training
+
+**Goal:** Train a DNABERT-2 model for binary DNA sequence classification
+
+**Using Script:**
+```bash
+mamba activate ./env_py3.8
+python scripts/classify_dna_sequences.py \
+  --input examples/data \
+  --output results/classification \
+  --epochs 3 \
+  --use_lora \
+  --learning_rate 2e-5
+```
+
+**Using MCP (in Claude Code):**
+```
+Submit DNA classification training for dataset in @examples/data with epochs 3, use_lora true, and output_dir "results/classification"
+```
+
+**Expected Output:**
+- Trained model files in results/classification/
+- Training metrics and test results
+- Job tracking via submit API
+
+### Example 3: Sequence Similarity Analysis
+
+**Goal:** Analyze similarity between DNA sequences with clustering
+
+**Using Script:**
+```bash
+mamba activate ./env_py3.8
+python scripts/analyze_sequence_similarity.py \
+  --input examples/data/dev.csv \
+  --metric cosine \
+  --clusters 2 \
+  --visualize \
+  --output results/similarity/
+```
+
+**Using MCP (in Claude Code):**
+```
+Use analyze_sequence_similarity on @examples/data/dev.csv with metric "cosine", clusters 2, and visualize true
+```
+
+**Expected Output:**
+- Similarity matrix (15x15) for pairwise comparisons
+- Cluster assignments for each sequence
+- PCA visualization plot (if visualization enabled)
+
+### Example 4: Batch Processing Workflow
+
+**Goal:** Process multiple datasets in parallel
+
+**Using MCP (in Claude Code):**
+```
+Submit batch embeddings extraction for files:
+- @examples/data/train.csv
+- @examples/data/dev.csv
+- @examples/data/test.csv
+
+Use job_name "batch_embeddings_experiment"
+```
+
+**Monitor Progress:**
+```
+List all running jobs
+Get job status for the batch job
+Get job log with tail 20 to see recent progress
+```
+
+---
+
+## Demo Data
+
+The `examples/data/` directory contains sample data for testing:
+
+| File | Description | Sequences | Format | Use With |
+|------|-------------|-----------|---------|----------|
+| `train.csv` | Training data with binary labels | 100 | sequence,label | Classification training |
+| `dev.csv` | Validation data with binary labels | 15 | sequence,label | Testing and validation |
+| `test.csv` | Test data with binary labels | 100 | sequence,label | Model evaluation |
+
+### Data Format
+
+All CSV files follow the same format:
+```csv
+sequence,label
+AAAAAGCCTGTGAAGCACAGAGAGCAGCCAGCCAGAGCTGATGCTCAATGGCAGAAACTGCTTAGTCACGCTGAAAGGGAGCCAAGGCAATAGCAGAGTGG,1
+ACCTGCTAACAATTAAGGCCTCCAGGTCTACCCTGCAGCTGGGCCTGAGGAGGTCCTCTTGAAAGGAGTGGGTAACAGCGCACTATTGAGGGCCTGTGAAG,0
+```
+
+Where:
+- `sequence`: DNA sequence string (100 nucleotides each)
+- `label`: Binary classification label (0 or 1)
+
+---
+
+## Configuration Files
+
+The `configs/` directory contains configuration templates:
+
+| Config | Description | Parameters |
+|--------|-------------|------------|
+| `default_config.json` | Base configuration for all scripts | Model settings, processing defaults |
+| `extract_dna_embeddings_config.json` | Embedding extraction settings | Pooling, batch size, device |
+| `classify_dna_sequences_config.json` | Training and LoRA configuration | Epochs, learning rate, LoRA settings |
+| `analyze_sequence_similarity_config.json` | Similarity metrics and clustering | Metrics, clustering options |
+| `predict_dna_sequences_config.json` | Prediction and evaluation settings | Model paths, output formats |
+
+### Configuration Example
+
+```json
+{
+  "model": {
+    "name": "zhihan1996/DNABERT-2-117M",
+    "device": "auto"
+  },
+  "processing": {
+    "max_length": 512,
+    "batch_size": 16,
+    "pooling": "mean"
+  },
+  "output": {
+    "base_dir": "./results",
+    "overwrite": false
+  }
+}
+```
+
+---
+
+## Troubleshooting
+
+### Environment Issues
+
+**Problem:** Environment not found
+```bash
+# Recreate environments
+mamba create -p ./env python=3.10 -y
+mamba create -p ./env_py3.8 python=3.8 -y
+# Reinstall dependencies as shown in Installation section
+```
+
+**Problem:** Import errors
+```bash
+# Verify installation in correct environment
+mamba activate ./env
+python -c "import fastmcp; print('MCP environment OK')"
+
+mamba activate ./env_py3.8
+python -c "import torch, transformers; print('DNABERT environment OK')"
+```
+
+### MCP Issues
+
+**Problem:** Server not found in Claude Code
+```bash
+# Check MCP registration
+claude mcp list
+
+# Re-add if needed
+claude mcp remove DNABERT_2
+claude mcp add DNABERT_2 -- $(pwd)/env/bin/python $(pwd)/src/server.py
+```
+
+**Problem:** Tools not working
+```bash
+# Test server directly
+mamba activate ./env
+python -c "from src.server import mcp; print(list(mcp.list_tools().keys()))"
+```
+
+### Job Issues
+
+**Problem:** Job stuck in pending
+```bash
+# Check job directory
+ls -la jobs/
+
+# View job metadata
+cat jobs/<job_id>/metadata.json
+```
+
+**Problem:** Job failed
+```
+Use get_job_log with job_id "<job_id>" and tail 100 to see error details
+```
+
+**Problem:** Mock implementation activated
+- This is normal behavior when DNABERT-2 model has compatibility issues
+- Mock implementation provides realistic results for testing
+- To use real models, set up dedicated Python 3.8 environment with compatible Triton version
+
+### Model Issues
+
+**Problem:** CUDA out of memory
+- Reduce `batch_size` parameter in tool calls
+- Use `device` parameter set to "cpu" instead of "auto"
+- Process data in smaller chunks
+
+**Problem:** Model download issues
+- Check internet connection (models download from Hugging Face)
+- Verify sufficient disk space (~500MB for base model)
+- Clear transformers cache if corrupted: `rm -rf ~/.cache/huggingface/`
+
+---
+
+## Development
+
+### Running Tests
+
+```bash
+# Activate main environment
+mamba activate ./env
+
+# Run integration tests
+python tests/run_integration_tests.py
+
+# Run specific server tests
+python tests/test_server.py
+```
+
+### Starting Dev Server
+
+```bash
+# Run MCP server in development mode
+mamba activate ./env
+fastmcp dev src/server.py
+```
+
+### Adding New Tools
+
+1. Add tool function to `src/server.py` with `@mcp.tool()` decorator
+2. Implement corresponding script in `scripts/` directory
+3. Add configuration template to `configs/`
+4. Update this README with tool documentation
+5. Add tests to `tests/`
+
+---
+
+## Performance Guidelines
+
+### When to Use Sync vs Submit APIs
+
+**Use Sync APIs when:**
+- Dataset has <100 sequences
+- Expected runtime <10 minutes
+- Need immediate results
+- Interactive exploration
+
+**Use Submit APIs when:**
+- Dataset has >100 sequences
+- Expected runtime >10 minutes
+- Training models (classification)
+- Batch processing multiple files
+- Large-scale analysis
+
+### Memory Considerations
+
+- **Small datasets**: <1,000 sequences → Use sync APIs
+- **Medium datasets**: 1,000-10,000 sequences → Use submit APIs with monitoring
+- **Large datasets**: >10,000 sequences → Use submit APIs with batch processing
+
+### Device Recommendations
+
+- **CPU only**: Works but slower, use smaller batch sizes (batch_size=8)
+- **GPU (CUDA)**: Recommended for faster processing (batch_size=32)
+- **Memory limited**: Use extract_dna_embeddings_v2 with estimate_memory=true first
+
+---
+
+## License
+
+This project is built on:
+- **DNABERT-2**: DNA sequence analysis model (Apache 2.0 License)
+- **FastMCP**: Model Context Protocol framework (MIT License)
+- **Transformers**: Hugging Face transformer library (Apache 2.0 License)
+- **PyTorch**: Deep learning framework (BSD 3-Clause License)
+
+## Credits
+
+Based on [DNABERT-2](https://github.com/MAGICS-LAB/DNABERT_2) by MAGICS LAB
+
+Original DNABERT-2 paper: "DNABERT-2: Efficient Foundation Model and Benchmark For Multi-Species Genome"
