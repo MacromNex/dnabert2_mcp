@@ -59,40 +59,32 @@ This MCP server provides comprehensive tools for DNA sequence analysis using the
 - Python 3.8 (for DNABERT-2 models)
 - ~2GB disk space for models and environments
 
-### Create Environments
+### Quick Setup
 
-The project uses a dual-environment setup to handle compatibility requirements:
+The easiest way to set up the environment is using the provided setup script:
 
 ```bash
-# Navigate to the MCP directory
-cd /home/xux/Desktop/NucleicMCP/NucleicMCP/tool-mcps/dnabert2_mcp
+cd dnabert2_mcp
+bash quick_setup.sh
+```
 
-# Determine package manager (prefer mamba over conda)
-if command -v mamba &> /dev/null; then
-    PKG_MGR="mamba"
-else
-    PKG_MGR="conda"
-fi
-echo "Using package manager: $PKG_MGR"
+This will automatically create both the MCP environment and the legacy DNABERT-2 environment.
 
-# Main environment for MCP server (Python 3.10)
-$PKG_MGR create -p ./env python=3.10 pip -y
+### Manual Installation (Alternative)
 
-# Activate main environment
-eval "$($PKG_MGR shell hook --shell bash)"
-$PKG_MGR activate ./env
+If you prefer manual installation:
 
-# Install MCP dependencies
+```bash
+# Main environment for MCP server
+mamba create -p ./env python=3.10 pip -y
+mamba activate ./env
 pip install fastmcp loguru pandas numpy tqdm PyYAML
 
-# Legacy environment for DNABERT-2 (Python 3.8)
-$PKG_MGR create -p ./env_py3.8 python=3.8 -y
-$PKG_MGR activate ./env_py3.8
-
-# Install DNABERT-2 dependencies
+# Legacy environment for DNABERT-2
+mamba create -p ./env_py3.8 python=3.8 -y
+mamba activate ./env_py3.8
 pip install torch==1.13.1+cu117 transformers==4.29.2 -f https://download.pytorch.org/whl/cu117
 pip install peft omegaconf evaluate accelerate scikit-learn einops
-pip install numpy==1.24.4 pandas==2.0.3 matplotlib seaborn
 ```
 
 ---
