@@ -31,6 +31,7 @@ import torch
 from transformers import AutoTokenizer, AutoModelForSequenceClassification
 from transformers.models.bert.configuration_bert import BertConfig
 import torch.nn.functional as F
+from lib.model_security import resolve_model_reference, validate_model_directory
 
 # ==============================================================================
 # Configuration (extracted from use case)
@@ -59,19 +60,24 @@ def load_prediction_model(model_path: Optional[Union[str, Path]] = None) -> Tupl
     Returns:
         tuple: (model, tokenizer)
     """
-    if model_path and Path(model_path).exists():
+    if model_path:
         try:
-            # Try to load fine-tuned model
-            model = AutoModelForSequenceClassification.from_pretrained(str(model_path))
-            tokenizer = AutoTokenizer.from_pretrained(str(model_path))
-            print(f"Loaded fine-tuned model from {model_path}")
+            resolved_model_path = validate_model_directory(
+                model_path,
+                require_safetensors=True,
+            )
+            model = AutoModelForSequenceClassification.from_pretrained(
+                str(resolved_model_path)
+            )
+            tokenizer = AutoTokenizer.from_pretrained(str(resolved_model_path))
+            print(f"Loaded fine-tuned model from {resolved_model_path}")
             return model, tokenizer
         except Exception as e:
             print(f"Could not load model from {model_path}: {e}")
             print("Falling back to base model...")
 
     # Fall back to base model
-    model_name = DEFAULT_CONFIG["base_model_name"]
+    model_name = resolve_model_reference(DEFAULT_CONFIG["base_model_name"])
     print(f"Loading base DNABERT-2 model: {model_name}")
 
     try:

@@ -13,6 +13,8 @@ Usage:
 import argparse
 import os
 import csv
+import sys
+from pathlib import Path
 import torch
 import numpy as np
 import pandas as pd
@@ -25,6 +27,9 @@ from transformers import (
 from transformers.models.bert.configuration_bert import BertConfig
 from torch.utils.data import Dataset
 from peft import LoraConfig, get_peft_model, TaskType
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from lib.model_security import resolve_model_reference
 
 class DNADataset(Dataset):
     """Dataset class for DNA sequences and labels."""
@@ -67,7 +72,7 @@ def load_data(data_path):
 
 def load_model_and_tokenizer(num_labels=2, use_lora=False):
     """Load DNABERT-2 model for classification."""
-    model_name = "zhihan1996/DNABERT-2-117M"
+    model_name = resolve_model_reference(None)
 
     try:
         # Try newer transformers version

@@ -13,12 +13,17 @@ Usage:
 import argparse
 import os
 import csv
+import sys
+from pathlib import Path
 import torch
 import numpy as np
 import pandas as pd
 from transformers import AutoTokenizer, AutoModelForSequenceClassification
 from transformers.models.bert.configuration_bert import BertConfig
 import torch.nn.functional as F
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from lib.model_security import resolve_model_reference, validate_model_directory
 
 def load_model_and_tokenizer(model_path):
     """
@@ -31,15 +36,20 @@ def load_model_and_tokenizer(model_path):
         tuple: (model, tokenizer)
     """
     try:
-        # Try to load fine-tuned model
-        model = AutoModelForSequenceClassification.from_pretrained(model_path)
-        tokenizer = AutoTokenizer.from_pretrained(model_path)
-        print(f"Loaded fine-tuned model from {model_path}")
+        resolved_model_path = validate_model_directory(
+            model_path,
+            require_safetensors=True,
+        )
+        model = AutoModelForSequenceClassification.from_pretrained(
+            str(resolved_model_path)
+        )
+        tokenizer = AutoTokenizer.from_pretrained(str(resolved_model_path))
+        print(f"Loaded fine-tuned model from {resolved_model_path}")
         return model, tokenizer
     except:
         # Fall back to base model if no fine-tuned model found
         print(f"Could not load model from {model_path}, using base DNABERT-2 model")
-        model_name = "zhihan1996/DNABERT-2-117M"
+        model_name = resolve_model_reference(None)
 
         try:
             # Try newer transformers version

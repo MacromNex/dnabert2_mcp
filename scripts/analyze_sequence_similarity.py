@@ -32,6 +32,7 @@ from transformers.models.bert.configuration_bert import BertConfig
 from sklearn.metrics.pairwise import cosine_similarity, euclidean_distances
 from sklearn.cluster import KMeans
 from sklearn.decomposition import PCA
+from lib.model_security import resolve_model_reference
 
 # Optional visualization packages
 try:
@@ -62,6 +63,7 @@ def load_dnabert_model(model_name: str = None, device: str = "auto") -> Tuple[An
     """Load DNABERT-2 model and tokenizer."""
     if model_name is None:
         model_name = DEFAULT_CONFIG["model_name"]
+    model_name = resolve_model_reference(model_name)
 
     try:
         # Try newer transformers version first

@@ -34,6 +34,7 @@ from transformers import (
 )
 from transformers.models.bert.configuration_bert import BertConfig
 from torch.utils.data import Dataset
+from lib.model_security import resolve_model_reference
 
 # Optional PEFT for LoRA
 try:
@@ -119,6 +120,7 @@ def load_classification_model(
     """Load DNABERT-2 model for classification."""
     if model_name is None:
         model_name = DEFAULT_CONFIG["model_name"]
+    model_name = resolve_model_reference(model_name)
 
     try:
         # Try newer transformers version

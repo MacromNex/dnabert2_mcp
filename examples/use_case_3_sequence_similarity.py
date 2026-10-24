@@ -12,6 +12,8 @@ Usage:
 
 import argparse
 import csv
+import sys
+from pathlib import Path
 import numpy as np
 import torch
 from transformers import AutoTokenizer, AutoModel
@@ -23,17 +25,21 @@ import matplotlib.pyplot as plt
 import seaborn as sns
 import pandas as pd
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from lib.model_security import resolve_model_reference
+
 def load_model():
     """Load DNABERT-2 model and tokenizer."""
+    model_name = resolve_model_reference(None)
     try:
         # Try newer transformers version first
-        config = BertConfig.from_pretrained("zhihan1996/DNABERT-2-117M")
-        model = AutoModel.from_pretrained("zhihan1996/DNABERT-2-117M", trust_remote_code=True, config=config)
-        tokenizer = AutoTokenizer.from_pretrained("zhihan1996/DNABERT-2-117M", trust_remote_code=True)
+        config = BertConfig.from_pretrained(model_name)
+        model = AutoModel.from_pretrained(model_name, trust_remote_code=True, config=config)
+        tokenizer = AutoTokenizer.from_pretrained(model_name, trust_remote_code=True)
     except:
         # Fall back to older version
-        model = AutoModel.from_pretrained("zhihan1996/DNABERT-2-117M", trust_remote_code=True)
-        tokenizer = AutoTokenizer.from_pretrained("zhihan1996/DNABERT-2-117M", trust_remote_code=True)
+        model = AutoModel.from_pretrained(model_name, trust_remote_code=True)
+        tokenizer = AutoTokenizer.from_pretrained(model_name, trust_remote_code=True)
 
     return model, tokenizer
 

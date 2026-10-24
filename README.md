@@ -72,6 +72,12 @@ PyTorch, Transformers, and all analysis dependencies. It downloads a pinned
 CUDA 11.7 PyTorch wheel, verifies its SHA-256, installs `requirements.txt`,
 and runs `pip check`.
 
+The DNABERT-2 base model is resolved at pinned revision
+`7bce263b15377fc15361f52cfab88f8b586abda0`. Every model file is checked
+against `scripts/lib/model_manifest.json` before remote model code is loaded.
+Fine-tuned checkpoints must live under `./models` or a directory listed in
+`DNABERT2_MODEL_ROOTS`, and must include `model.safetensors`.
+
 ### Manual Installation (Alternative)
 
 If you prefer manual installation, first create a Python 3.10 environment and
