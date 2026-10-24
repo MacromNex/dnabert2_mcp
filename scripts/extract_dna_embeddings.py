@@ -205,6 +205,8 @@ def load_csv_sequences(file_path: Path) -> Tuple[List[str], List[Optional[int]]]
 def save_embeddings(embeddings: np.ndarray, file_path: Path) -> None:
     """Save embeddings to numpy file."""
     file_path.parent.mkdir(parents=True, exist_ok=True)
+    if file_path.is_symlink():
+        raise ValueError(f"refusing to overwrite symlink: {file_path}")
     np.save(file_path, embeddings)
 
 # ==============================================================================

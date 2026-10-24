@@ -31,6 +31,9 @@ python scripts/extract_dna_embeddings.py --input examples/data/test.csv --output
 # Single sequence embedding
 python scripts/extract_dna_embeddings.py --sequence "ACGTTAGC" --pooling mean
 
+# Batch embeddings (one model invocation per file, one aggregate manifest)
+python scripts/batch_extract_embeddings.py --input_files examples/data/dev.csv examples/data/test.csv --output results/batch-embeddings
+
 # Train classification model
 python scripts/classify_dna_sequences.py --input examples/data --output "$DNABERT2_MODEL_ROOTS/classification" --epochs 3 --seed 42 --use_lora
 

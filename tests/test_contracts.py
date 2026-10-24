@@ -411,6 +411,7 @@ def test_submit_tools_forward_advertised_controls(monkeypatch):
         input_dir="/data/fixture",
         learning_rate=0.001,
         seed=123,
+        device="cpu",
     )
     server.submit_dna_embeddings_v2(
         input_file="/data/fixture/input.fasta",
@@ -419,6 +420,7 @@ def test_submit_tools_forward_advertised_controls(monkeypatch):
 
     assert calls[0]["args"]["learning_rate"] == 0.001
     assert calls[0]["args"]["seed"] == 123
+    assert calls[0]["args"]["device"] == "cpu"
     assert calls[1]["args"]["validate_sequences"] is False
 
 
@@ -429,6 +431,7 @@ def test_job_manager_serializes_boolean_flags_without_values(monkeypatch, tmp_pa
 
     class FakeProcess:
         returncode = 0
+        pid = 12345
 
         def wait(self):
             return 0
@@ -473,7 +476,7 @@ def test_job_metadata_update_never_exposes_partial_json(monkeypatch, tmp_path):
     from src.jobs.manager import JobManager
 
     manager = JobManager(jobs_dir=tmp_path / "jobs")
-    job_id = "metadata-atomicity"
+    job_id = "deadbeef"
     manager._save_metadata(job_id, {"status": "pending", "version": 1})
 
     def fail_mid_write(data, handle, **kwargs):

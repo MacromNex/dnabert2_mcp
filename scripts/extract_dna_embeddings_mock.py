@@ -68,16 +68,17 @@ def run_extract_dna_embeddings(
     # Save outputs if requested
     output_files = {}
     if output_file:
-        output_dir = Path(output_file)
-        output_dir.mkdir(parents=True, exist_ok=True)
+        embeddings_path = Path(output_file)
+        if embeddings_path.suffix.lower() != ".npy":
+            embeddings_path = Path(str(embeddings_path) + ".npy")
+        embeddings_path.parent.mkdir(parents=True, exist_ok=True)
+        if embeddings_path.is_symlink():
+            raise ValueError(f"refusing to overwrite symlink: {embeddings_path}")
 
-        # Save embeddings
-        embeddings_path = output_dir / "embeddings.npy"
         np.save(embeddings_path, embeddings)
         output_files["embeddings"] = str(embeddings_path)
 
-        # Save metadata
-        metadata_path = output_dir / "metadata.json"
+        metadata_path = embeddings_path.with_suffix(".metadata.json")
         with open(metadata_path, 'w') as f:
             json.dump(metadata, f, indent=2)
         output_files["metadata"] = str(metadata_path)
@@ -88,19 +89,19 @@ def run_extract_dna_embeddings(
             "labels": labels,
             "num_sequences": num_sequences
         }
-        sequences_path = output_dir / "sequences.json"
+        sequences_path = embeddings_path.with_suffix(".sequences.json")
         with open(sequences_path, 'w') as f:
             json.dump(sequences_info, f, indent=2)
         output_files["sequences"] = str(sequences_path)
 
-        print(f"Mock DNABERT-2: Results saved to {output_dir}")
+        print(f"Mock DNABERT-2: Results saved to {embeddings_path}")
 
     print(f"Mock DNABERT-2: Generated embeddings shape: {embeddings.shape}")
 
     return {
         "embeddings": embeddings,
         "metadata": metadata,
-        "output_file": output_file,
+        "output_file": str(embeddings_path) if output_file else None,
         "output_files": output_files,
         "status": "success"
     }

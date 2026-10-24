@@ -503,6 +503,7 @@ def classify_dna_sequences(
     batch_size_eval: int = 16,
     learning_rate: float = 2e-5,
     seed: int = 42,
+    device: Optional[str] = None,
 ) -> dict:
     """
     Fine-tune DNABERT-2 for DNA sequence classification.
@@ -520,6 +521,7 @@ def classify_dna_sequences(
         batch_size_eval: Evaluation batch size (default: 16)
         learning_rate: Learning rate (default: 2e-5)
         seed: Random seed for reproducible training (default: 42)
+        device: Device override; shared config is used when omitted
 
     Returns:
         Dictionary with training results and model path
@@ -535,6 +537,7 @@ def classify_dna_sequences(
         batch_size_eval=batch_size_eval,
         learning_rate=learning_rate,
         seed=seed,
+        device=device,
         job_name=f"classification_{Path(input_dir).name}"
     )
 
@@ -550,6 +553,7 @@ def submit_dna_classification(
     batch_size_eval: int = 16,
     learning_rate: float = 2e-5,
     seed: int = 42,
+    device: Optional[str] = None,
     job_name: Optional[str] = None
 ) -> dict:
     """
@@ -568,6 +572,7 @@ def submit_dna_classification(
         batch_size_eval: Evaluation batch size (default: 16)
         learning_rate: Learning rate (default: 2e-5)
         seed: Random seed for reproducible training (default: 42)
+        device: Device override; shared config is used when omitted
         job_name: Optional name for the job
 
     Returns:
@@ -575,19 +580,23 @@ def submit_dna_classification(
     """
     script_path = str(SCRIPTS_DIR / "classify_dna_sequences.py")
 
+    args = {
+        "input": input_dir,
+        "output": output_dir,
+        "epochs": epochs,
+        "max_length": max_length,
+        "use_lora": use_lora,
+        "batch_size_train": batch_size_train,
+        "batch_size_eval": batch_size_eval,
+        "learning_rate": learning_rate,
+        "seed": seed,
+    }
+    if device is not None:
+        args["device"] = device
+
     return job_manager.submit_job(
         script_path=script_path,
-        args={
-            "input": input_dir,
-            "output": output_dir,
-            "epochs": epochs,
-            "max_length": max_length,
-            "use_lora": use_lora,
-            "batch_size_train": batch_size_train,
-            "batch_size_eval": batch_size_eval,
-            "learning_rate": learning_rate,
-            "seed": seed,
-        },
+        args=args,
         job_name=job_name or f"classification_{Path(input_dir).name}"
     )
 
@@ -1021,11 +1030,9 @@ def submit_batch_sequence_analysis(
         Dictionary with job_id for tracking the batch analysis
     """
     if analysis_type == "embeddings":
-        # Use actual embedding script for batch processing
-        # For now, just process the first file as a demo
         if sequence_files:
-            return submit_dna_embeddings(
-                input_file=sequence_files[0],
+            return submit_batch_dna_embeddings(
+                input_files=sequence_files,
                 output_dir=output_dir,
                 job_name=job_name or f"batch_analysis_{len(sequence_files)}_files"
             )
@@ -1045,6 +1052,9 @@ def submit_batch_dna_embeddings(
     input_files: List[str],
     batch_size: int = 32,
     pooling: str = "cls",
+    max_seq_length: int = 100,
+    device: Optional[str] = None,
+    validate_sequences: bool = True,
     output_dir: Optional[str] = None,
     job_name: Optional[str] = None
 ) -> dict:
@@ -1058,26 +1068,34 @@ def submit_batch_dna_embeddings(
         input_files: List of TSV/FASTA files with DNA sequences
         batch_size: Batch size for processing each file
         pooling: Pooling strategy for all files
+        max_seq_length: Maximum sequence length
+        device: Device override; shared config is used when omitted
+        validate_sequences: Whether to validate DNA sequences
         output_dir: Directory to save all outputs
         job_name: Optional name for the batch job
 
     Returns:
         Dictionary with job_id for tracking the batch embedding extraction
     """
-    if input_files:
-        # For now, process the first file as a demo
-        return submit_dna_embeddings(
-            input_file=input_files[0],
-            batch_size=batch_size,
-            pooling=pooling,
-            output_dir=output_dir,
-            job_name=job_name or f"batch_embeddings_{len(input_files)}_files"
-        )
+    if not input_files:
+        return {"status": "error", "error": "No input files provided"}
 
-    return {
-        "status": "error",
-        "error": "No input files provided"
+    script_path = str(SCRIPTS_DIR / "batch_extract_embeddings.py")
+    args = {
+        "input_files": input_files,
+        "output": output_dir,
+        "batch_size": batch_size,
+        "pooling": pooling,
+        "max_length": max_seq_length,
+        "validate_sequences": validate_sequences,
     }
+    if device is not None:
+        args["device"] = device
+    return job_manager.submit_job(
+        script_path=script_path,
+        args=args,
+        job_name=job_name or f"batch_embeddings_{len(input_files)}_files",
+    )
 
 
 # ==============================================================================

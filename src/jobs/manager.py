@@ -1,276 +1,729 @@
-"""Job management for long-running tasks."""
+"""Thread-safe job management for long-running tasks."""
 
-import uuid
+from __future__ import annotations
+
+import atexit
 import json
 import os
+import re
+import signal
 import subprocess
 import sys
 import threading
-from pathlib import Path
+import time
+import uuid
 from datetime import datetime
-from typing import Optional, Dict, Any, List
+from pathlib import Path
+from typing import Any, Dict, Optional
+
 from loguru import logger
 
 from .store import JobStatus
 
 
+JOB_ID_PATTERN = re.compile(r"^[0-9a-f]{8}$")
+TERMINAL_STATUSES = {
+    JobStatus.COMPLETED.value,
+    JobStatus.FAILED.value,
+    JobStatus.CANCELLED.value,
+}
+INPUT_PATH_KEYS = {
+    "config",
+    "input",
+    "input_dir",
+    "input_file",
+    "input_files",
+    "model_path",
+    "reference_file",
+    "sequences_file",
+}
+OUTPUT_CONTRACTS = {
+    "analyze_sequence_similarity.py": {
+        "kind": "directory",
+        "default": "outputs",
+        "patterns": ("*.npy", "*.csv", "*.png"),
+    },
+    "batch_extract_embeddings.py": {
+        "kind": "directory",
+        "default": "outputs",
+        "patterns": ("*.npy", "batch_manifest.json"),
+    },
+    "classify_dna_sequences.py": {
+        "kind": "directory",
+        "default": "outputs",
+        "patterns": ("test_results.txt", "model/*", "model/**/*"),
+    },
+    "extract_dna_embeddings.py": {
+        "kind": "file",
+        "default": "embeddings.npy",
+        "suffixes": (".npy",),
+    },
+    "predict_dna_sequences.py": {
+        "kind": "file",
+        "default": "predictions.csv",
+        "suffixes": (".csv",),
+    },
+}
+CANCEL_GRACE_SECONDS = 2.0
+DEFAULT_STORAGE_ROOT = Path("/data1024")
+
+
 class JobManager:
-    """Manages asynchronous job execution."""
+    """Manages asynchronous job execution with isolated state and artifacts."""
 
     def __init__(self, jobs_dir: Path = None):
-        self.jobs_dir = jobs_dir or Path(__file__).parent.parent.parent / "jobs"
+        explicit_jobs_dir = jobs_dir is not None
+        self.jobs_dir = (
+            Path(jobs_dir).expanduser().resolve()
+            if jobs_dir
+            else Path(__file__).parent.parent.parent / "jobs"
+        )
+        self.allowed_output_root = (
+            self.jobs_dir.parent
+            if explicit_jobs_dir
+            else DEFAULT_STORAGE_ROOT.resolve()
+        )
         self.jobs_dir.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self._active_jobs: set[str] = set()
+        self._cancel_requested: set[str] = set()
         self._running_jobs: Dict[str, subprocess.Popen] = {}
+        self._threads: Dict[str, threading.Thread] = {}
+        atexit.register(self.shutdown)
 
     def submit_job(
         self,
         script_path: str,
         args: Dict[str, Any],
-        job_name: str = None
+        job_name: str = None,
     ) -> Dict[str, Any]:
-        """Submit a new job for background execution.
+        """Submit a normalized job for background execution."""
+        resolved_script = Path(script_path).expanduser().resolve()
+        with self._lock:
+            job_id = self._new_job_id()
+            job_dir = self.jobs_dir / job_id
+            job_dir.mkdir(parents=True, exist_ok=False)
+            normalized_args, output_root, contract = self._normalize_args(
+                resolved_script,
+                args,
+                job_dir,
+            )
+            metadata = {
+                "job_id": job_id,
+                "job_name": job_name or f"job_{job_id}",
+                "script": str(resolved_script),
+                "project_root": str(self._project_root(resolved_script)),
+                "args": normalized_args,
+                "output_root": str(output_root),
+                "output_contract": contract,
+                "artifact_baseline": self._snapshot_existing_artifacts(
+                    job_dir,
+                    output_root,
+                    contract,
+                ),
+                "status": JobStatus.PENDING.value,
+                "submitted_at": datetime.now().isoformat(),
+                "started_at": None,
+                "completed_at": None,
+                "error": None,
+                "exit_code": None,
+                "output_files": {},
+            }
+            self._active_jobs.add(job_id)
+            self._save_metadata(job_id, metadata)
 
-        Args:
-            script_path: Path to the script to run
-            args: Arguments to pass to the script
-            job_name: Optional name for the job
-
-        Returns:
-            Dict with job_id and status
-        """
-        job_id = str(uuid.uuid4())[:8]
-        job_dir = self.jobs_dir / job_id
-        job_dir.mkdir(parents=True, exist_ok=True)
-
-        # Save job metadata
-        metadata = {
-            "job_id": job_id,
-            "job_name": job_name or f"job_{job_id}",
-            "script": script_path,
-            "args": args,
-            "status": JobStatus.PENDING.value,
-            "submitted_at": datetime.now().isoformat(),
-            "started_at": None,
-            "completed_at": None,
-            "error": None
-        }
-
-        self._save_metadata(job_id, metadata)
-
-        # Start job in background
-        self._start_job(job_id, script_path, args, job_dir)
-
+        self._start_job(
+            job_id,
+            str(resolved_script),
+            normalized_args,
+            job_dir,
+        )
         return {
             "status": "submitted",
             "job_id": job_id,
-            "message": f"Job submitted. Use get_job_status('{job_id}') to check progress."
+            "message": f"Job submitted. Use get_job_status('{job_id}') to check progress.",
         }
 
-    def _start_job(self, job_id: str, script_path: str, args: Dict, job_dir: Path):
-        """Start job execution in background thread."""
+    def _new_job_id(self) -> str:
+        while True:
+            job_id = uuid.uuid4().hex[:8]
+            if not (self.jobs_dir / job_id).exists():
+                return job_id
+
+    def _project_root(self, script_path: Path) -> Path:
+        parent = script_path.parent
+        if parent.name == "scripts":
+            return parent.parent
+        return parent
+
+    def _normalize_path(self, project_root: Path, value: str) -> str:
+        path = Path(value).expanduser()
+        if not path.is_absolute():
+            path = project_root / path
+        return str(path.resolve())
+
+    def _normalize_output_path(self, project_root: Path, value: str) -> Path:
+        path = Path(value).expanduser()
+        if not path.is_absolute():
+            path = project_root / path
+        path = Path(os.path.abspath(path))
+        if not path.is_relative_to(self.allowed_output_root):
+            raise ValueError(
+                f"output path is outside {self.allowed_output_root}: {path}"
+            )
+        if path.is_symlink():
+            raise ValueError(f"output path must not be a symlink: {path}")
+        resolved_parent = path.parent.resolve()
+        if not resolved_parent.is_relative_to(self.allowed_output_root):
+            raise ValueError(
+                f"output parent resolves outside {self.allowed_output_root}: {path}"
+            )
+        return path
+
+    def _validate_final_output_path(self, path: Path) -> Path:
+        path = Path(os.path.abspath(path))
+        if not path.is_relative_to(self.allowed_output_root):
+            raise ValueError(
+                f"output path is outside {self.allowed_output_root}: {path}"
+            )
+        if path.is_symlink():
+            raise ValueError(f"output path must not be a symlink: {path}")
+        resolved_parent = path.parent.resolve()
+        if not resolved_parent.is_relative_to(self.allowed_output_root):
+            raise ValueError(
+                f"output parent resolves outside {self.allowed_output_root}: {path}"
+            )
+        return path
+
+    def _normalize_args(
+        self,
+        script_path: Path,
+        args: Dict[str, Any],
+        job_dir: Path,
+    ) -> tuple[Dict[str, Any], Path, Optional[Dict[str, Any]]]:
+        normalized = dict(args)
+        output_aliases = [
+            key for key in ("output", "output_file", "output_dir") if key in normalized
+        ]
+        if len(output_aliases) > 1:
+            raise ValueError("output was supplied more than once")
+        if "output_file" in normalized:
+            normalized["output"] = normalized.pop("output_file")
+        if "output_dir" in normalized:
+            normalized["output"] = normalized.pop("output_dir")
+
+        project_root = self._project_root(script_path)
+        for key in INPUT_PATH_KEYS:
+            value = normalized.get(key)
+            if isinstance(value, str) and value:
+                normalized[key] = self._normalize_path(project_root, value)
+            elif isinstance(value, list):
+                normalized[key] = [
+                    self._normalize_path(project_root, item)
+                    if isinstance(item, str)
+                    else item
+                    for item in value
+                ]
+
+        contract = OUTPUT_CONTRACTS.get(script_path.name)
+        raw_output = normalized.get("output")
+        if contract and contract["kind"] == "file":
+            if raw_output:
+                output_path = self._normalize_output_path(
+                    project_root,
+                    str(raw_output),
+                )
+                if output_path.suffix.lower() not in contract["suffixes"]:
+                    output_path = output_path / contract["default"]
+            else:
+                output_path = job_dir / "outputs" / contract["default"]
+            output_path = self._validate_final_output_path(output_path)
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+        else:
+            if raw_output:
+                output_path = self._normalize_output_path(
+                    project_root,
+                    str(raw_output),
+                )
+            elif contract:
+                output_path = job_dir / contract["default"]
+            else:
+                output_path = job_dir
+            output_path = self._validate_final_output_path(output_path)
+            output_path.mkdir(parents=True, exist_ok=True)
+
+        normalized["output"] = str(output_path.resolve())
+        return normalized, output_path.resolve(), contract
+
+    def _build_command(self, script_path: str, args: Dict[str, Any]) -> list[str]:
+        command = [sys.executable, script_path]
+        for key, value in args.items():
+            if value is None:
+                continue
+            if isinstance(value, bool):
+                command.append(f"--{key}" if value else f"--no-{key}")
+            elif isinstance(value, list):
+                command.extend([f"--{key}", *[str(item) for item in value]])
+            else:
+                command.extend([f"--{key}", str(value)])
+        return command
+
+    def _start_job(
+        self,
+        job_id: str,
+        script_path: str,
+        args: Dict[str, Any],
+        job_dir: Path,
+    ) -> None:
         def run_job():
-            metadata = self._load_metadata(job_id)
-            metadata["status"] = JobStatus.RUNNING.value
-            metadata["started_at"] = datetime.now().isoformat()
-            self._save_metadata(job_id, metadata)
-
+            process = None
             try:
-                # Build command
-                cmd = [sys.executable, script_path]
-                for key, value in args.items():
-                    if value is not None:
-                        if isinstance(value, bool):
-                            cmd.append(f"--{key}" if value else f"--no-{key}")
-                        elif isinstance(value, list):
-                            # Handle list arguments (like multiple input files)
-                            cmd.extend([f"--{key}"] + [str(v) for v in value])
-                        else:
-                            cmd.extend([f"--{key}", str(value)])
+                with self._lock:
+                    metadata = self._load_metadata_unlocked(job_id)
+                    if (
+                        job_id in self._cancel_requested
+                        or metadata.get("status") == JobStatus.CANCELLED.value
+                    ):
+                        self._finish_job(job_id, JobStatus.CANCELLED)
+                        return
+                    metadata["status"] = JobStatus.RUNNING.value
+                    metadata["started_at"] = datetime.now().isoformat()
+                    self._save_metadata(job_id, metadata)
 
-                # Set output paths to job directory
-                if "output_dir" in args:
-                    # Script already has output_dir specified
-                    pass
-                elif "output" in args:
-                    # Script already has output file specified
-                    pass
-                else:
-                    # Add default output directory
-                    cmd.extend(["--output", str(job_dir)])
-
-                # Run script with working directory set to scripts directory
+                command = self._build_command(script_path, args)
                 log_file = job_dir / "job.log"
-                scripts_dir = Path(script_path).parent
+                with log_file.open("w") as log:
+                    with self._lock:
+                        metadata = self._load_metadata_unlocked(job_id)
+                        if (
+                            job_id in self._cancel_requested
+                            or metadata.get("status") == JobStatus.CANCELLED.value
+                        ):
+                            self._finish_job(job_id, JobStatus.CANCELLED)
+                            return
+                        process = subprocess.Popen(
+                            command,
+                            stdout=log,
+                            stderr=subprocess.STDOUT,
+                            cwd=str(self._project_root(Path(script_path))),
+                            start_new_session=True,
+                        )
+                        self._running_jobs[job_id] = process
+                        metadata = self._load_metadata_unlocked(job_id)
+                        metadata["pid"] = process.pid
+                        self._save_metadata(job_id, metadata)
 
-                with open(log_file, 'w') as log:
-                    process = subprocess.Popen(
-                        cmd,
-                        stdout=log,
-                        stderr=subprocess.STDOUT,
-                        cwd=str(scripts_dir)
+                return_code = process.wait()
+                with self._lock:
+                    metadata = self._load_metadata_unlocked(job_id)
+                    cancelled = (
+                        job_id in self._cancel_requested
+                        or metadata.get("status") == JobStatus.CANCELLED.value
                     )
-                    self._running_jobs[job_id] = process
-                    process.wait()
 
-                # Update status
-                if process.returncode == 0:
-                    metadata["status"] = JobStatus.COMPLETED.value
-                    # Capture any output files created in job directory
-                    output_files = {}
-                    for file_path in job_dir.glob("*"):
-                        if file_path.name not in ["metadata.json", "job.log"]:
-                            output_files[file_path.stem] = str(file_path)
-                    metadata["output_files"] = output_files
+                if cancelled:
+                    self._finish_job(
+                        job_id,
+                        JobStatus.CANCELLED,
+                        exit_code=return_code,
+                    )
+                elif return_code != 0:
+                    output_files = self._collect_artifacts(job_id, metadata)
+                    self._finish_job(
+                        job_id,
+                        JobStatus.FAILED,
+                        error=f"Process exited with code {return_code}",
+                        exit_code=return_code,
+                        output_files=output_files,
+                    )
                 else:
-                    metadata["status"] = JobStatus.FAILED.value
-                    metadata["error"] = f"Process exited with code {process.returncode}"
-
-            except Exception as e:
-                metadata["status"] = JobStatus.FAILED.value
-                metadata["error"] = str(e)
-                logger.error(f"Job {job_id} failed: {e}")
-
+                    output_files = self._collect_artifacts(job_id, metadata)
+                    if metadata.get("output_contract") and not output_files:
+                        self._finish_job(
+                            job_id,
+                            JobStatus.FAILED,
+                            error="Process completed without producing artifacts",
+                            exit_code=return_code,
+                            output_files={},
+                        )
+                    else:
+                        self._finish_job(
+                            job_id,
+                            JobStatus.COMPLETED,
+                            exit_code=return_code,
+                            output_files=output_files,
+                        )
+            except Exception as exc:
+                if process is not None:
+                    self._terminate_process_group(process)
+                with self._lock:
+                    cancelled = job_id in self._cancel_requested
+                self._finish_job(
+                    job_id,
+                    JobStatus.CANCELLED if cancelled else JobStatus.FAILED,
+                    error=None if cancelled else str(exc),
+                )
+                if not cancelled:
+                    logger.error(f"Job {job_id} failed: {exc}")
             finally:
-                metadata["completed_at"] = datetime.now().isoformat()
-                self._save_metadata(job_id, metadata)
-                self._running_jobs.pop(job_id, None)
+                if process is not None:
+                    self._running_jobs.pop(job_id, None)
+                self._threads.pop(job_id, None)
 
         thread = threading.Thread(target=run_job, daemon=True)
+        self._threads[job_id] = thread
         thread.start()
+
+    def _finish_job(
+        self,
+        job_id: str,
+        status: JobStatus,
+        *,
+        error: Optional[str] = None,
+        exit_code: Optional[int] = None,
+        output_files: Optional[Dict[str, str]] = None,
+    ) -> None:
+        with self._lock:
+            metadata = self._load_metadata_unlocked(job_id)
+            if metadata.get("status") == JobStatus.CANCELLED.value:
+                status = JobStatus.CANCELLED
+            elif job_id in self._cancel_requested:
+                status = JobStatus.CANCELLED
+            metadata["status"] = status.value
+            metadata["completed_at"] = datetime.now().isoformat()
+            metadata["error"] = error
+            metadata["exit_code"] = exit_code
+            if output_files is not None:
+                metadata["output_files"] = output_files
+            self._save_metadata(job_id, metadata)
+            self._active_jobs.discard(job_id)
+            self._cancel_requested.discard(job_id)
+            self._running_jobs.pop(job_id, None)
+
+    def _snapshot_existing_artifacts(
+        self,
+        job_dir: Path,
+        output_root: Path,
+        contract: Optional[Dict[str, Any]],
+    ) -> Dict[str, Dict[str, int]]:
+        paths: set[Path] = set()
+        if contract and contract["kind"] == "file":
+            if output_root.is_file() and not output_root.is_symlink():
+                paths.add(output_root)
+        elif contract and output_root.is_dir() and not output_root.is_symlink():
+            for pattern in contract.get("patterns", ()):
+                paths.update(
+                    path for path in output_root.glob(pattern) if path.is_file()
+                )
+        elif not contract:
+            paths.update(
+                path
+                for path in job_dir.rglob("*")
+                if path.is_file()
+                and path.name not in {"metadata.json", "job.log"}
+                and not path.is_symlink()
+            )
+        snapshot = {}
+        for path in paths:
+            stat = path.stat()
+            snapshot[str(path.resolve())] = {
+                "mtime_ns": stat.st_mtime_ns,
+                "size": stat.st_size,
+            }
+        return snapshot
+
+    def _artifact_candidates(
+        self,
+        job_dir: Path,
+        output_root: Path,
+        contract: Optional[Dict[str, Any]],
+    ) -> list[Path]:
+        candidates: set[Path] = set()
+        if contract and contract["kind"] == "file":
+            if output_root.is_file():
+                candidates.add(output_root)
+        elif contract:
+            for root in {output_root, job_dir}:
+                if not root.is_dir():
+                    continue
+                for pattern in contract.get("patterns", ()):
+                    candidates.update(
+                        path for path in root.glob(pattern) if path.is_file()
+                    )
+        else:
+            candidates.update(
+                path for path in job_dir.rglob("*") if path.is_file()
+            )
+        return sorted(candidates)
+
+    def _collect_artifacts(self, job_id: str, metadata: Dict[str, Any]) -> Dict[str, str]:
+        job_dir = self._job_dir(job_id)
+        output_root = Path(metadata["output_root"]).resolve()
+        contract = metadata.get("output_contract")
+        baseline = metadata.get("artifact_baseline", {})
+        output_root_resolved = output_root if output_root.is_dir() else output_root.parent
+
+        artifacts = {}
+        for path in self._artifact_candidates(job_dir, output_root, contract):
+            if (
+                path.is_symlink()
+                or path.name in {"metadata.json", "job.log"}
+                or path.name.startswith(".")
+            ):
+                continue
+            resolved = path.resolve(strict=True)
+            if contract and contract["kind"] == "file":
+                if resolved != output_root:
+                    continue
+            elif not (
+                resolved.is_relative_to(output_root_resolved)
+                or resolved.is_relative_to(job_dir)
+            ):
+                continue
+            stat = resolved.stat()
+            if stat.st_size <= 0:
+                continue
+            previous = baseline.get(str(resolved))
+            if previous and (
+                previous.get("mtime_ns") == stat.st_mtime_ns
+                and previous.get("size") == stat.st_size
+            ):
+                continue
+
+            if contract and contract["kind"] == "file":
+                key = resolved.stem
+            else:
+                try:
+                    key = str(resolved.relative_to(output_root_resolved))
+                except ValueError:
+                    key = resolved.name
+            while key in artifacts:
+                key = f"{resolved.parent.name}/{key}"
+            artifacts[key] = str(resolved)
+        return artifacts
+
+    def _job_dir(self, job_id: str) -> Path:
+        if not isinstance(job_id, str) or not JOB_ID_PATTERN.fullmatch(job_id):
+            raise ValueError("invalid job_id")
+        candidate = self.jobs_dir / job_id
+        if candidate.is_symlink():
+            raise ValueError("invalid job_id")
+        job_dir = candidate.resolve()
+        if job_dir.parent != self.jobs_dir:
+            raise ValueError("invalid job_id")
+        return job_dir
 
     def get_job_status(self, job_id: str) -> Dict[str, Any]:
         """Get status of a submitted job."""
+        try:
+            self._job_dir(job_id)
+        except ValueError as exc:
+            return {"status": "error", "error": str(exc)}
         metadata = self._load_metadata(job_id)
         if not metadata:
             return {"status": "error", "error": f"Job {job_id} not found"}
-
         result = {
             "job_id": job_id,
             "job_name": metadata.get("job_name"),
             "status": metadata["status"],
             "submitted_at": metadata.get("submitted_at"),
             "started_at": metadata.get("started_at"),
-            "completed_at": metadata.get("completed_at")
+            "completed_at": metadata.get("completed_at"),
+            "exit_code": metadata.get("exit_code"),
+            "pid": metadata.get("pid"),
         }
-
-        if metadata["status"] == JobStatus.FAILED.value:
-            result["error"] = metadata.get("error")
-
+        if metadata.get("error"):
+            result["error"] = metadata["error"]
         if metadata.get("output_files"):
             result["output_files"] = metadata["output_files"]
-
         return result
 
     def get_job_result(self, job_id: str) -> Dict[str, Any]:
         """Get results of a completed job."""
+        try:
+            self._job_dir(job_id)
+        except ValueError as exc:
+            return {"status": "error", "error": str(exc)}
         metadata = self._load_metadata(job_id)
         if not metadata:
             return {"status": "error", "error": f"Job {job_id} not found"}
-
         if metadata["status"] != JobStatus.COMPLETED.value:
             return {
                 "status": "error",
-                "error": f"Job not completed. Current status: {metadata['status']}"
+                "error": f"Job not completed. Current status: {metadata['status']}",
             }
-
-        # Load output files if they exist
-        job_dir = self.jobs_dir / job_id
-        result = {"status": "success", "job_id": job_id}
-
-        # Check for standard output formats
-        output_files = {}
-
-        # Look for common output files
-        for pattern in ["*.npy", "*.csv", "*.txt", "*.png", "*.json"]:
-            for file_path in job_dir.glob(pattern):
-                if file_path.name not in ["metadata.json", "job.log"]:
-                    output_files[file_path.stem] = str(file_path)
-
-        if output_files:
-            result["output_files"] = output_files
-        else:
-            result["output_files"] = metadata.get("output_files", {})
-
-        result["metadata"] = metadata
-        return result
+        return {
+            "status": "success",
+            "job_id": job_id,
+            "output_files": metadata.get("output_files", {}),
+            "metadata": metadata,
+        }
 
     def get_job_log(self, job_id: str, tail: int = 50) -> Dict[str, Any]:
         """Get log output from a job."""
-        job_dir = self.jobs_dir / job_id
+        try:
+            job_dir = self._job_dir(job_id)
+        except ValueError as exc:
+            return {"status": "error", "error": str(exc)}
         log_file = job_dir / "job.log"
-
-        if not log_file.exists():
+        if not log_file.is_file():
             return {"status": "error", "error": f"Log not found for job {job_id}"}
-
-        with open(log_file) as f:
-            lines = f.readlines()
-
+        lines = log_file.readlines()
         return {
             "status": "success",
             "job_id": job_id,
             "log_lines": lines[-tail:] if tail and tail > 0 else lines,
-            "total_lines": len(lines)
+            "total_lines": len(lines),
         }
 
     def cancel_job(self, job_id: str) -> Dict[str, Any]:
-        """Cancel a running job."""
-        if job_id in self._running_jobs:
-            self._running_jobs[job_id].terminate()
-            metadata = self._load_metadata(job_id)
-            if metadata:
-                metadata["status"] = JobStatus.CANCELLED.value
-                metadata["completed_at"] = datetime.now().isoformat()
-                self._save_metadata(job_id, metadata)
-            return {"status": "success", "message": f"Job {job_id} cancelled"}
+        """Cancel a pending or running job and preserve a cancelled final state."""
+        try:
+            self._job_dir(job_id)
+        except ValueError as exc:
+            return {"status": "error", "error": str(exc)}
 
-        return {"status": "error", "error": f"Job {job_id} not running"}
+        with self._lock:
+            metadata = self._load_metadata_unlocked(job_id)
+            if not metadata:
+                return {"status": "error", "error": f"Job {job_id} not found"}
+            current = metadata.get("status")
+            if current == JobStatus.CANCELLED.value:
+                return {"status": "success", "message": f"Job {job_id} already cancelled"}
+            if current in TERMINAL_STATUSES:
+                return {
+                    "status": "error",
+                    "error": f"Job {job_id} is already {current}",
+                }
+            process = self._running_jobs.get(job_id)
+            if process is None:
+                if (
+                    current in {
+                        JobStatus.PENDING.value,
+                        JobStatus.RUNNING.value,
+                    }
+                    and job_id in self._active_jobs
+                ):
+                    self._cancel_requested.add(job_id)
+                    self._finish_job(job_id, JobStatus.CANCELLED)
+                    return {
+                        "status": "success",
+                        "message": f"Pending job {job_id} cancelled",
+                    }
+                return {
+                    "status": "error",
+                    "error": f"Job {job_id} has no live process handle",
+                }
+            self._cancel_requested.add(job_id)
+
+        self._terminate_process_group(process)
+        with self._lock:
+            self._finish_job(job_id, JobStatus.CANCELLED)
+        return {"status": "success", "message": f"Job {job_id} cancelled"}
+
+    def _terminate_process_group(self, process: subprocess.Popen) -> None:
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            return
+        except OSError as exc:
+            logger.warning(f"Could not terminate job process group {process.pid}: {exc}")
+        try:
+            process.wait(timeout=CANCEL_GRACE_SECONDS)
+        except subprocess.TimeoutExpired:
+            pass
+        if self._process_group_exists(process.pid):
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                return
+            except OSError as exc:
+                logger.warning(f"Could not kill job process group {process.pid}: {exc}")
+        try:
+            process.wait(timeout=CANCEL_GRACE_SECONDS)
+        except subprocess.TimeoutExpired:
+            logger.error(f"Job process group {process.pid} did not exit after SIGKILL")
+            return
+        deadline = time.monotonic() + CANCEL_GRACE_SECONDS
+        while (
+            self._process_group_exists(process.pid)
+            and time.monotonic() < deadline
+        ):
+            time.sleep(0.05)
+
+    @staticmethod
+    def _process_group_exists(process_group_id: int) -> bool:
+        try:
+            os.killpg(process_group_id, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        return True
+
+    def shutdown(self) -> None:
+        """Terminate active process groups and join worker threads."""
+        with self._lock:
+            active_jobs = list(self._active_jobs)
+            threads = list(self._threads.values())
+        for job_id in active_jobs:
+            self.cancel_job(job_id)
+        for thread in threads:
+            if getattr(thread, "is_alive", lambda: False)():
+                thread.join(timeout=CANCEL_GRACE_SECONDS * 2)
 
     def list_jobs(self, status: Optional[str] = None) -> Dict[str, Any]:
         """List all jobs, optionally filtered by status."""
         jobs = []
         for job_dir in self.jobs_dir.iterdir():
-            if job_dir.is_dir():
-                metadata = self._load_metadata(job_dir.name)
-                if metadata:
-                    if status is None or metadata["status"] == status:
-                        jobs.append({
-                            "job_id": metadata["job_id"],
-                            "job_name": metadata.get("job_name"),
-                            "status": metadata["status"],
-                            "submitted_at": metadata.get("submitted_at"),
-                            "script": metadata.get("script", "").split("/")[-1]  # Just script name
-                        })
-
-        # Sort by submission time (newest first)
-        jobs.sort(key=lambda x: x.get("submitted_at", ""), reverse=True)
-
+            if not job_dir.is_dir() or not JOB_ID_PATTERN.fullmatch(job_dir.name):
+                continue
+            metadata = self._load_metadata(job_dir.name)
+            if metadata and (status is None or metadata["status"] == status):
+                jobs.append(
+                    {
+                        "job_id": metadata["job_id"],
+                        "job_name": metadata.get("job_name"),
+                        "status": metadata["status"],
+                        "submitted_at": metadata.get("submitted_at"),
+                        "script": Path(metadata.get("script", "")).name,
+                    }
+                )
+        jobs.sort(key=lambda item: item.get("submitted_at", ""), reverse=True)
         return {"status": "success", "jobs": jobs, "total": len(jobs)}
 
     def _save_metadata(self, job_id: str, metadata: Dict):
-        """Save job metadata to disk."""
-        meta_file = self.jobs_dir / job_id / "metadata.json"
+        """Atomically save job metadata to disk."""
+        meta_file = self._job_dir(job_id) / "metadata.json"
         meta_file.parent.mkdir(parents=True, exist_ok=True)
         temp_file = meta_file.with_name(
             f".{meta_file.name}.{uuid.uuid4().hex}.tmp"
         )
         try:
-            with open(temp_file, 'w') as f:
-                json.dump(metadata, f, indent=2)
-                f.flush()
-                os.fsync(f.fileno())
+            with temp_file.open("w") as handle:
+                json.dump(metadata, handle, indent=2)
+                handle.flush()
+                os.fsync(handle.fileno())
             os.replace(temp_file, meta_file)
         finally:
             if temp_file.exists():
                 temp_file.unlink()
 
     def _load_metadata(self, job_id: str) -> Optional[Dict]:
-        """Load job metadata from disk."""
-        meta_file = self.jobs_dir / job_id / "metadata.json"
-        if meta_file.exists():
-            with open(meta_file) as f:
-                return json.load(f)
+        try:
+            self._job_dir(job_id)
+            return self._load_metadata_unlocked(job_id)
+        except (ValueError, OSError):
+            return None
+
+    def _load_metadata_unlocked(self, job_id: str) -> Optional[Dict]:
+        meta_file = self._job_dir(job_id) / "metadata.json"
+        if meta_file.is_symlink():
+            raise ValueError("invalid metadata file")
+        if meta_file.is_file():
+            with meta_file.open() as handle:
+                return json.load(handle)
         return None
 
 
-# Global job manager instance
 job_manager = JobManager()
