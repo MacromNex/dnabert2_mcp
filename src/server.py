@@ -6,6 +6,7 @@ Provides both synchronous and asynchronous (submit) APIs for DNA sequence analys
 from fastmcp import FastMCP
 from pathlib import Path
 from typing import Optional, List, Dict, Any
+from contextlib import redirect_stdout
 import sys
 
 # Setup paths
@@ -20,6 +21,12 @@ from loguru import logger
 
 # Create MCP server
 mcp = FastMCP("DNABERT_2")
+
+
+def _call_model_script(function, **kwargs):
+    """Keep model diagnostics off the stdio JSON-RPC stream."""
+    with redirect_stdout(sys.stderr):
+        return function(**kwargs)
 
 # ==============================================================================
 # Job Management Tools (for async operations)
@@ -247,7 +254,8 @@ def extract_dna_embeddings(
             return {"status": "error", "error": f"Input file not found: {input_file}"}
 
         # Use the actual script function
-        result = run_extract_dna_embeddings(
+        result = _call_model_script(
+            run_extract_dna_embeddings,
             input_file=input_file,
             output_file=output_file,
             pooling="mean" if pooling == "cls" else pooling,  # Map cls to mean for compatibility
@@ -279,7 +287,8 @@ def extract_dna_embeddings(
             if not input_path.exists():
                 return {"status": "error", "error": f"Input file not found: {input_file}"}
 
-            result = mock_extract(
+            result = _call_model_script(
+                mock_extract,
                 input_file=input_file,
                 output_file=output_file,
                 pooling="mean" if pooling == "cls" else pooling,
@@ -369,7 +378,8 @@ def extract_dna_embeddings_v2(
             except Exception as e:
                 return {"status": "error", "error": f"Could not estimate memory: {e}"}
 
-        result = run_extract_dna_embeddings(
+        result = _call_model_script(
+            run_extract_dna_embeddings,
             input_file=input_file,
             output_file=output_file,
             pooling="mean" if pooling == "cls" else pooling,
@@ -398,7 +408,8 @@ def extract_dna_embeddings_v2(
         try:
             from extract_dna_embeddings_mock import run_extract_dna_embeddings as mock_extract
 
-            result = mock_extract(
+            result = _call_model_script(
+                mock_extract,
                 input_file=input_file,
                 output_file=output_file,
                 pooling="mean" if pooling == "cls" else pooling,
@@ -469,7 +480,8 @@ def analyze_sequence_similarity(
             if not input_path.exists():
                 return {"status": "error", "error": f"Input file not found: {input_file}"}
 
-        result = run_analyze_sequence_similarity(
+        result = _call_model_script(
+            run_analyze_sequence_similarity,
             input_file=input_file,
             seq1=seq1,
             seq2=seq2,
@@ -530,7 +542,8 @@ def predict_dna_sequences(
             if not input_path.exists():
                 return {"status": "error", "error": f"Input file not found: {input_file}"}
 
-        result = run_predict_dna_sequences(
+        result = _call_model_script(
+            run_predict_dna_sequences,
             input_file=input_file,
             sequence=sequence,
             model_path=model_path,

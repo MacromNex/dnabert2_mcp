@@ -21,8 +21,8 @@ Clean, self-contained scripts extracted from use cases for MCP tool wrapping.
 ## Usage
 
 ```bash
-# Activate environment (prefer mamba over conda)
-mamba activate ./env_py3.8  # or: conda activate ./env_py3.8
+# Activate the unified runtime (prefer mamba over conda)
+mamba activate ./env  # or: conda activate ./env
 
 # Extract embeddings from sequences
 python scripts/extract_dna_embeddings.py --input examples/data/test.csv --output results/embeddings.npy

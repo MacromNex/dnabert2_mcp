@@ -5,8 +5,8 @@ This directory contains standalone Python scripts demonstrating common use cases
 ## Quick Setup
 
 ```bash
-# Activate DNABERT environment
-mamba activate ./env_py3.8
+# Activate the unified runtime
+mamba activate ./env
 ```
 
 ## Available Scripts
@@ -149,7 +149,7 @@ All scripts support these common parameters:
 **Model Loading Issues:**
 ```bash
 # Ensure you're in the correct environment
-mamba activate ./env_py3.8
+mamba activate ./env
 
 # Verify transformers installation
 python -c "import transformers; print(transformers.__version__)"

@@ -29,8 +29,8 @@ This MCP server provides comprehensive tools for DNA sequence analysis using the
 ```
 ./
 ├── README.md               # This file
-├── env/                    # Main MCP environment (Python 3.10)
-├── env_py3.8/              # Legacy DNABERT-2 environment (Python 3.8)
+├── env/                    # Reproducible runtime (Python 3.10)
+├── requirements.txt        # Pinned Python dependencies
 ├── src/
 │   ├── server.py           # MCP server with 26 tools
 │   └── jobs/               # Job management system
@@ -45,8 +45,7 @@ This MCP server provides comprehensive tools for DNA sequence analysis using the
 │   ├── data/               # Demo CSV files (train, dev, test)
 │   └── models/             # Example model directory
 ├── configs/                # Configuration files
-├── tests/                  # Integration tests
-└── repo/                   # Original DNABERT-2 repository
+├── tests/                  # Regression and integration tests
 ```
 
 ---
@@ -54,10 +53,10 @@ This MCP server provides comprehensive tools for DNA sequence analysis using the
 ## Installation
 
 ### Prerequisites
-- Conda or Mamba (mamba recommended for faster installation)
-- Python 3.10+ (for MCP server)
-- Python 3.8 (for DNABERT-2 models)
-- ~2GB disk space for models and environments
+- Python 3.10, or Conda/Mamba able to create a Python 3.10 environment
+- Linux x86_64 for the pinned CUDA 11.7 PyTorch wheel
+- `curl` and `sha256sum`
+- ~6 GB for the runtime, plus model cache space
 
 ### Quick Setup
 
@@ -68,23 +67,25 @@ cd dnabert2_mcp
 bash quick_setup.sh
 ```
 
-This will automatically create both the MCP environment and the legacy DNABERT-2 environment.
+The script creates one Python 3.10 environment containing the MCP server,
+PyTorch, Transformers, and all analysis dependencies. It downloads a pinned
+CUDA 11.7 PyTorch wheel, verifies its SHA-256, installs `requirements.txt`,
+and runs `pip check`.
 
 ### Manual Installation (Alternative)
 
-If you prefer manual installation:
+If you prefer manual installation, first create a Python 3.10 environment and
+install the verified PyTorch wheel used by `quick_setup.sh`:
 
 ```bash
-# Main environment for MCP server
 mamba create -p ./env python=3.10 pip -y
 mamba activate ./env
-pip install fastmcp loguru pandas numpy tqdm PyYAML
-
-# Legacy environment for DNABERT-2
-mamba create -p ./env_py3.8 python=3.8 -y
-mamba activate ./env_py3.8
-pip install torch==1.13.1+cu117 transformers==4.29.2 -f https://download.pytorch.org/whl/cu117
-pip install peft omegaconf evaluate accelerate scikit-learn einops
+curl -fL -o torch.whl \
+  https://mirrors.aliyun.com/pytorch-wheels/cu117/torch-1.13.1%2Bcu117-cp310-cp310-linux_x86_64.whl
+echo "14c5c9db09df8cf1b3942a3479c779da6e293a84a162d8a6ac71e2bde30e30c5  torch.whl" | sha256sum -c -
+pip install torch.whl
+pip install -r requirements.txt
+pip check
 ```
 
 ---
@@ -108,7 +109,7 @@ You can use the scripts directly without MCP for local processing.
 
 ```bash
 # Activate DNABERT-2 environment
-mamba activate ./env_py3.8
+mamba activate ./env
 
 # Extract embeddings from single sequence
 python scripts/extract_dna_embeddings.py \
@@ -419,7 +420,7 @@ Submit DNA classification training for dataset in "@examples/data" with epochs 5
 
 **Using Script:**
 ```bash
-mamba activate ./env_py3.8
+mamba activate ./env
 python scripts/extract_dna_embeddings.py \
   --input examples/data/dev.csv \
   --output results/embeddings/ \
@@ -442,7 +443,7 @@ Use extract_dna_embeddings to process @examples/data/dev.csv with pooling "mean"
 
 **Using Script:**
 ```bash
-mamba activate ./env_py3.8
+mamba activate ./env
 python scripts/classify_dna_sequences.py \
   --input examples/data \
   --output results/classification \
@@ -467,7 +468,7 @@ Submit DNA classification training for dataset in @examples/data with epochs 3, 
 
 **Using Script:**
 ```bash
-mamba activate ./env_py3.8
+mamba activate ./env
 python scripts/analyze_sequence_similarity.py \
   --input examples/data/dev.csv \
   --metric cosine \
@@ -574,20 +575,16 @@ The `configs/` directory contains configuration templates:
 
 **Problem:** Environment not found
 ```bash
-# Recreate environments
+# Recreate the unified environment
 mamba create -p ./env python=3.10 -y
-mamba create -p ./env_py3.8 python=3.8 -y
-# Reinstall dependencies as shown in Installation section
+# Reinstall dependencies with quick_setup.sh or requirements.txt
 ```
 
 **Problem:** Import errors
 ```bash
 # Verify installation in correct environment
-mamba activate ./env
-python -c "import fastmcp; print('MCP environment OK')"
-
-mamba activate ./env_py3.8
-python -c "import torch, transformers; print('DNABERT environment OK')"
+source ./env/bin/activate
+python -c "import fastmcp, torch, transformers; print('runtime OK')"
 ```
 
 ### MCP Issues
@@ -625,10 +622,10 @@ cat jobs/<job_id>/metadata.json
 Use get_job_log with job_id "<job_id>" and tail 100 to see error details
 ```
 
-**Problem:** Mock implementation activated
-- This is normal behavior when DNABERT-2 model has compatibility issues
-- Mock implementation provides realistic results for testing
-- To use real models, set up dedicated Python 3.8 environment with compatible Triton version
+**Problem:** Model diagnostics appear during CLI execution
+- CLI scripts intentionally print progress to stdout.
+- MCP server calls redirect those diagnostics to stderr so JSON-RPC remains clean.
+- Mock mode is for contract tests only and is not scientific output.
 
 ### Model Issues
 
