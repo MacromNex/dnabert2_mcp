@@ -4,20 +4,21 @@ Script: predict_dna_sequences.py
 Description: Load pre-trained DNABERT-2 model and make predictions on DNA sequences
 
 Original Use Case: examples/use_case_4_predict_sequence.py
-Dependencies Removed: None (self-contained with fallback to base model)
+Dependencies Removed: None (requires a complete fine-tuned model artifact)
 
 Usage:
     python scripts/predict_dna_sequences.py --input <input_file> --output <output_file>
 
 Example:
-    python scripts/predict_dna_sequences.py --model_path results/uc_002 --input examples/data/test.csv --output results/predictions.csv
-    python scripts/predict_dna_sequences.py --sequence "ACGTTAGC..." --model_path results/classification
+    python scripts/predict_dna_sequences.py --model_path "$DNABERT2_MODEL_ROOTS/classification/model" --input examples/data/test.csv --output results/predictions.csv
+    python scripts/predict_dna_sequences.py --sequence "ACGTTAGC..." --model_path "$DNABERT2_MODEL_ROOTS/classification/model"
 """
 
 # ==============================================================================
 # Minimal Imports (only essential packages)
 # ==============================================================================
 import argparse
+import hashlib
 import os
 import csv
 from pathlib import Path
@@ -29,18 +30,15 @@ import numpy as np
 import pandas as pd
 import torch
 from transformers import AutoTokenizer, AutoModelForSequenceClassification
-from transformers.models.bert.configuration_bert import BertConfig
 import torch.nn.functional as F
 from lib.config import load_config_file, merge_config, validate_config
 from lib.io import VALID_DNA_CHARACTERS, load_sequence_records
-from lib.model_security import resolve_model_reference, validate_model_directory
+from lib.model_security import validate_model_directory
 
 # ==============================================================================
 # Configuration (extracted from use case)
 # ==============================================================================
 DEFAULT_CONFIG = {
-    "model_name": "zhihan1996/DNABERT-2-117M",
-    "default_num_labels": 2,
     "max_length": 512,
     "batch_size": 16,
     "device": "auto",
@@ -67,53 +65,126 @@ def load_prediction_model(
     """
     runtime_config = {**DEFAULT_CONFIG, **(config or {})}
 
-    if model_path:
-        try:
-            resolved_model_path = validate_model_directory(
-                model_path,
-                require_safetensors=True,
-            )
-            model = AutoModelForSequenceClassification.from_pretrained(
-                str(resolved_model_path),
-                trust_remote_code=runtime_config["trust_remote_code"],
-            )
-            tokenizer = AutoTokenizer.from_pretrained(
-                str(resolved_model_path),
-                trust_remote_code=runtime_config["trust_remote_code"],
-            )
-            print(f"Loaded fine-tuned model from {resolved_model_path}")
-            return model, tokenizer
-        except Exception as e:
-            print(f"Could not load model from {model_path}: {e}")
-            print("Falling back to base model...")
+    if not model_path:
+        raise ValueError("model_path is required for prediction")
 
-    # Fall back to base model
-    model_name = resolve_model_reference(runtime_config["model_name"])
-    print(f"Loading base DNABERT-2 model: {model_name}")
-
-    try:
-        # Try newer transformers version
-        bert_config = BertConfig.from_pretrained(model_name)
-        bert_config.num_labels = runtime_config["default_num_labels"]
-        model = AutoModelForSequenceClassification.from_pretrained(
-            model_name,
-            trust_remote_code=runtime_config["trust_remote_code"],
-            config=bert_config
-        )
-    except Exception:
-        # Fall back to older version
-        model = AutoModelForSequenceClassification.from_pretrained(
-            model_name,
-            trust_remote_code=runtime_config["trust_remote_code"],
-            num_labels=runtime_config["default_num_labels"]
-        )
-
-    tokenizer = AutoTokenizer.from_pretrained(
-        model_name,
-        trust_remote_code=runtime_config["trust_remote_code"]
+    resolved_model_path = validate_model_directory(
+        model_path,
+        require_safetensors=True,
     )
-
+    model = AutoModelForSequenceClassification.from_pretrained(
+        str(resolved_model_path),
+        trust_remote_code=runtime_config["trust_remote_code"],
+    )
+    tokenizer = AutoTokenizer.from_pretrained(
+        str(resolved_model_path),
+        trust_remote_code=runtime_config["trust_remote_code"],
+    )
+    print(f"Loaded fine-tuned model from {resolved_model_path}")
     return model, tokenizer
+
+
+def load_prediction_artifact(
+    model_path: Union[str, Path],
+) -> Tuple[Path, Dict[str, int]]:
+    """Validate a prediction artifact and load its class-index mapping."""
+    resolved = validate_model_directory(
+        model_path,
+        require_safetensors=True,
+    )
+    verify_artifact_manifest(resolved)
+    label_map_path = resolved / "label_map.json"
+    if not label_map_path.is_file():
+        raise ValueError(f"label_map.json is missing: {resolved}")
+    raw = json.loads(label_map_path.read_text())
+    if not isinstance(raw, dict) or not raw:
+        raise ValueError(f"label_map.json must be a non-empty object: {resolved}")
+    if any(type(value) is not int for value in raw.values()):
+        raise ValueError(f"label_map.json contains non-integer labels: {resolved}")
+    label_map = {str(key): value for key, value in raw.items()}
+    expected_keys = {str(index) for index in range(len(label_map))}
+    if set(label_map) != expected_keys:
+        raise ValueError(
+            f"label_map.json must use contiguous class indices 0..N-1: {resolved}"
+        )
+    return resolved, label_map
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def verify_artifact_manifest(artifact_dir: Path) -> Dict[str, Any]:
+    """Verify every file recorded in the classification artifact manifest."""
+    artifact_dir = Path(artifact_dir).resolve(strict=True)
+    manifest_path = artifact_dir / "artifact_manifest.json"
+    if not manifest_path.is_file():
+        raise ValueError(f"artifact_manifest.json is missing: {artifact_dir}")
+    manifest = json.loads(manifest_path.read_text())
+    files = manifest.get("files")
+    if manifest.get("verified") is not True or not isinstance(files, dict) or not files:
+        raise ValueError(f"artifact manifest is invalid: {manifest_path}")
+
+    config_payload = json.loads((artifact_dir / "config.json").read_text())
+    auto_map = config_payload.get("auto_map")
+    if auto_map is not None and (
+        not isinstance(auto_map, dict) or not auto_map
+    ):
+        raise ValueError(f"artifact has an empty or invalid auto_map: {artifact_dir}")
+    tokenizer_file = (
+        "tokenizer.json"
+        if (artifact_dir / "tokenizer.json").is_file()
+        else "vocab.txt"
+    )
+    module_files = {
+        str(reference).split(".", 1)[0] + ".py"
+        for reference in (auto_map or {}).values()
+    }
+    required = {
+        "config.json",
+        "model.safetensors",
+        "tokenizer_config.json",
+        "label_map.json",
+        "training_metadata.json",
+        tokenizer_file,
+        *module_files,
+    }
+    missing_entries = sorted(required - set(files))
+    if missing_entries:
+        raise ValueError(
+            f"artifact manifest is missing required entries {missing_entries}: "
+            f"{manifest_path}"
+        )
+
+    for name, expected in files.items():
+        if Path(name).name != name:
+            raise ValueError(f"artifact manifest has unsafe path {name!r}")
+        path = artifact_dir / name
+        if not path.is_file():
+            raise ValueError(f"artifact manifest file is missing: {path}")
+        if path.stat().st_size != expected.get("bytes"):
+            raise ValueError(f"artifact manifest size mismatch: {path}")
+        if path.stat().st_size == 0:
+            raise ValueError(f"artifact manifest contains an empty file: {path}")
+        if _sha256_file(path) != expected.get("sha256"):
+            raise ValueError(f"artifact manifest checksum mismatch: {path}")
+    return manifest
+
+
+def model_output_class_count(model: Any) -> int:
+    """Return the configured output class count for a classifier."""
+    classifier = getattr(model, "classifier", None)
+    out_features = getattr(classifier, "out_features", None)
+    if isinstance(out_features, int) and not isinstance(out_features, bool):
+        return out_features
+    config_value = getattr(getattr(model, "config", None), "num_labels", None)
+    if isinstance(config_value, int) and not isinstance(config_value, bool):
+        return config_value
+    raise ValueError("unable to determine model output class count")
 
 def predict_sequence_batch(
     sequences: List[str],
@@ -122,6 +193,7 @@ def predict_sequence_batch(
     device: str = "auto",
     max_length: int = 512,
     validate: bool = True,
+    label_map: Optional[Dict[str, int]] = None,
 ) -> List[Dict[str, Any]]:
     """Make predictions for a non-empty batch of DNA sequences."""
     if not sequences:
@@ -154,19 +226,31 @@ def predict_sequence_batch(
         logits = outputs.logits
 
     probabilities = F.softmax(logits, dim=-1)
-    predicted_classes = torch.argmax(probabilities, dim=-1).cpu().tolist()
+    predicted_indices = torch.argmax(probabilities, dim=-1).cpu().tolist()
     confidence_values = torch.max(probabilities, dim=-1).values.cpu().tolist()
     all_probabilities = probabilities.cpu().numpy()
 
-    return [
-        {
-            "prediction": predicted_classes[index],
-            "confidence": confidence_values[index],
-            "probabilities": all_probabilities[index].tolist(),
-            "sequence_length": len(sequence),
-        }
-        for index, sequence in enumerate(sequences)
-    ]
+    predictions = []
+    for index, sequence in enumerate(sequences):
+        predicted_index = predicted_indices[index]
+        if label_map:
+            key = str(predicted_index)
+            if key not in label_map:
+                raise RuntimeError(
+                    f"predicted class index {predicted_index} is missing from label_map"
+                )
+            prediction = label_map[key]
+        else:
+            prediction = predicted_index
+        predictions.append(
+            {
+                "prediction": prediction,
+                "confidence": confidence_values[index],
+                "probabilities": all_probabilities[index].tolist(),
+                "sequence_length": len(sequence),
+            }
+        )
+    return predictions
 
 
 def predict_single_sequence(
@@ -176,6 +260,7 @@ def predict_single_sequence(
     device: str = "auto",
     max_length: int = 512,
     validate: bool = True,
+    label_map: Optional[Dict[str, int]] = None,
 ) -> Dict[str, Any]:
     """Make a prediction for one DNA sequence."""
     return predict_sequence_batch(
@@ -185,6 +270,7 @@ def predict_single_sequence(
         device=device,
         max_length=max_length,
         validate=validate,
+        label_map=label_map,
     )[0]
 
 def load_sequences_from_csv(file_path: Path) -> Tuple[List[str], Optional[List[int]]]:
@@ -281,6 +367,8 @@ def run_predict_dna_sequences(
         raise ValueError("Provide either input_file or sequence, not both")
     if not input_file and not sequence:
         raise ValueError("Provide either input_file or sequence")
+    if not model_path:
+        raise ValueError("model_path is required for prediction")
 
     if input_file:
         input_file = Path(input_file)
@@ -302,9 +390,19 @@ def run_predict_dna_sequences(
     if batch_size < 1:
         raise ValueError("batch_size must be >= 1")
 
+    resolved_model_path, label_map = load_prediction_artifact(model_path)
+
     # Load model
     print("Loading model and tokenizer...")
-    model, tokenizer = load_prediction_model(model_path, config=config)
+    model, tokenizer = load_prediction_model(
+        resolved_model_path,
+        config=config,
+    )
+    class_count = model_output_class_count(model)
+    if class_count != len(label_map):
+        raise ValueError(
+            f"label_map has {len(label_map)} classes but model outputs {class_count}"
+        )
     print("Model loaded successfully!")
 
     # Process sequences
@@ -320,6 +418,7 @@ def run_predict_dna_sequences(
             config.get("device", "auto"),
             max_length=config["max_length"],
             validate=config.get("validate_sequences", True),
+            label_map=label_map,
         )
         predictions.append(pred)
 
@@ -342,6 +441,7 @@ def run_predict_dna_sequences(
                     config.get("device", "auto"),
                     max_length=config["max_length"],
                     validate=config.get("validate_sequences", True),
+                    label_map=label_map,
                 )
             )
             processed = start + len(batch)
@@ -410,7 +510,9 @@ def run_predict_dna_sequences(
         "output_file": str(output_path) if output_path else None,
         "metadata": {
             "num_sequences": len(sequences),
-            "model_path": str(model_path) if model_path else None,
+            "model_path": str(resolved_model_path),
+            "backend": "fine_tuned",
+            "label_map": label_map,
             "config": config,
             "confidence_stats": {
                 "mean": float(np.mean(confidence_values)),
@@ -434,8 +536,8 @@ def main():
                        help='Input CSV, TSV, or FASTA file with DNA sequences')
     parser.add_argument('--sequence', '-s',
                        help='Single DNA sequence to predict')
-    parser.add_argument('--model_path', '-m',
-                       help='Path to fine-tuned model directory (optional)')
+    parser.add_argument('--model_path', '-m', required=True,
+                       help='Path to a complete fine-tuned model directory')
     parser.add_argument('--output', '-o',
                        help='Output CSV file for predictions')
     parser.add_argument('--device',

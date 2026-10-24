@@ -1,7 +1,5 @@
 {
   "_description": "DNABERT-2 sequence prediction",
-  "model_name": "zhihan1996/DNABERT-2-117M",
-  "default_num_labels": 2,
   "trust_remote_code": true,
   "device": "auto",
   "max_length": 512,

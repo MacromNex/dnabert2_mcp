@@ -10,6 +10,7 @@
   "learning_rate": 0.00002,
   "warmup_steps": 50,
   "weight_decay": 0.01,
+  "seed": 42,
   "use_lora": false,
   "lora": {
     "r": 8,

@@ -432,9 +432,9 @@ def analyze_sequence_similarity(
 
 @mcp.tool()
 def predict_dna_sequences(
+    model_path: str,
     input_file: Optional[str] = None,
     sequence: Optional[str] = None,
-    model_path: Optional[str] = None,
     output_file: Optional[str] = None,
     device: Optional[str] = None,
     max_length: int = 512,
@@ -449,7 +449,7 @@ def predict_dna_sequences(
     Args:
         input_file: Path to CSV, TSV, or FASTA with DNA sequences (optional)
         sequence: Single DNA sequence string (optional)
-        model_path: Path to fine-tuned model directory (optional)
+        model_path: Path to a complete fine-tuned model directory
         output_file: Path to save predictions as CSV (optional)
         device: Device override; shared config is used when omitted
         max_length: Maximum sequence length for tokenization (default: 512)
@@ -462,6 +462,8 @@ def predict_dna_sequences(
         from predict_dna_sequences import run_predict_dna_sequences
 
         # Validate inputs
+        if not model_path:
+            return {"status": "error", "error": "model_path is required"}
         if not input_file and not sequence:
             return {"status": "error", "error": "Must provide either input_file or sequence"}
 
@@ -499,7 +501,8 @@ def classify_dna_sequences(
     use_lora: bool = False,
     batch_size_train: int = 8,
     batch_size_eval: int = 16,
-    learning_rate: float = 2e-5
+    learning_rate: float = 2e-5,
+    seed: int = 42,
 ) -> dict:
     """
     Fine-tune DNABERT-2 for DNA sequence classification.
@@ -516,6 +519,7 @@ def classify_dna_sequences(
         batch_size_train: Training batch size (default: 8)
         batch_size_eval: Evaluation batch size (default: 16)
         learning_rate: Learning rate (default: 2e-5)
+        seed: Random seed for reproducible training (default: 42)
 
     Returns:
         Dictionary with training results and model path
@@ -530,6 +534,7 @@ def classify_dna_sequences(
         batch_size_train=batch_size_train,
         batch_size_eval=batch_size_eval,
         learning_rate=learning_rate,
+        seed=seed,
         job_name=f"classification_{Path(input_dir).name}"
     )
 
@@ -544,6 +549,7 @@ def submit_dna_classification(
     batch_size_train: int = 8,
     batch_size_eval: int = 16,
     learning_rate: float = 2e-5,
+    seed: int = 42,
     job_name: Optional[str] = None
 ) -> dict:
     """
@@ -561,6 +567,7 @@ def submit_dna_classification(
         batch_size_train: Training batch size (default: 8)
         batch_size_eval: Evaluation batch size (default: 16)
         learning_rate: Learning rate (default: 2e-5)
+        seed: Random seed for reproducible training (default: 42)
         job_name: Optional name for the job
 
     Returns:
@@ -579,6 +586,7 @@ def submit_dna_classification(
             "batch_size_train": batch_size_train,
             "batch_size_eval": batch_size_eval,
             "learning_rate": learning_rate,
+            "seed": seed,
         },
         job_name=job_name or f"classification_{Path(input_dir).name}"
     )
@@ -634,7 +642,7 @@ def submit_sequence_similarity(
 @mcp.tool()
 def submit_dna_prediction(
     input_file: str,
-    model_path: Optional[str] = None,
+    model_path: str,
     output_file: Optional[str] = None,
     device: Optional[str] = None,
     max_length: int = 512,
@@ -649,7 +657,7 @@ def submit_dna_prediction(
 
     Args:
         input_file: Path to CSV, TSV, or FASTA with DNA sequences
-        model_path: Path to fine-tuned model directory (optional)
+        model_path: Path to a complete fine-tuned model directory
         output_file: Path to save predictions as CSV (optional)
         device: Device override; shared config is used when omitted
         max_length: Maximum sequence length for tokenization
@@ -670,8 +678,7 @@ def submit_dna_prediction(
     if device is not None:
         args["device"] = device
 
-    if model_path:
-        args["model_path"] = model_path
+    args["model_path"] = model_path
 
     if output_file:
         args["output"] = output_file

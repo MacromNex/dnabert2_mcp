@@ -23,6 +23,7 @@ Clean, self-contained scripts extracted from use cases for MCP tool wrapping.
 ```bash
 # Activate the unified runtime (prefer mamba over conda)
 mamba activate ./env  # or: conda activate ./env
+export DNABERT2_MODEL_ROOTS="/data1024/macromnex/evidence/dnabert2_mcp/artifacts"
 
 # Extract embeddings from sequences
 python scripts/extract_dna_embeddings.py --input examples/data/test.csv --output results/embeddings.npy
@@ -31,13 +32,13 @@ python scripts/extract_dna_embeddings.py --input examples/data/test.csv --output
 python scripts/extract_dna_embeddings.py --sequence "ACGTTAGC" --pooling mean
 
 # Train classification model
-python scripts/classify_dna_sequences.py --input examples/data --output results/classification --epochs 3 --use_lora
+python scripts/classify_dna_sequences.py --input examples/data --output "$DNABERT2_MODEL_ROOTS/classification" --epochs 3 --seed 42 --use_lora
 
 # Analyze sequence similarity
 python scripts/analyze_sequence_similarity.py --input examples/data/test.csv --metric cosine --clusters 2 --visualize
 
 # Make predictions
-python scripts/predict_dna_sequences.py --input examples/data/test.csv --model_path results/classification --output results/predictions.csv
+python scripts/predict_dna_sequences.py --input examples/data/test.csv --model_path "$DNABERT2_MODEL_ROOTS/classification/model" --output results/predictions.csv
 
 # With custom config
 python scripts/extract_dna_embeddings.py --input FILE --output FILE --config configs/custom.json

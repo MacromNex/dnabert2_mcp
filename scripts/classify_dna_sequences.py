@@ -10,17 +10,21 @@ Usage:
     python scripts/classify_dna_sequences.py --input <data_dir> --output <output_dir>
 
 Example:
-    python scripts/classify_dna_sequences.py --input examples/data --output results/classification --epochs 3 --use_lora
+    python scripts/classify_dna_sequences.py --input examples/data \
+        --output "$DNABERT2_MODEL_ROOTS/classification" --epochs 3 --seed 42 --use_lora
 """
 
 # ==============================================================================
 # Minimal Imports (only essential packages)
 # ==============================================================================
 import argparse
-import os
 import csv
+import hashlib
+import os
+import random
+import shutil
 from pathlib import Path
-from typing import Union, Optional, Dict, Any, List
+from typing import Union, Optional, Dict, Any, List, Tuple
 import json
 
 # Essential scientific packages
@@ -61,6 +65,7 @@ DEFAULT_CONFIG = {
     "trust_remote_code": True,
     "use_lora": False,
     "validate_sequences": True,
+    "seed": 42,
     "lora": {
         "r": 8,
         "lora_alpha": 32,
@@ -120,6 +125,7 @@ def load_classification_data(
         if labels is None:
             raise ValueError(f"{split}.csv must contain a label column")
         frames[split] = pd.DataFrame({"sequence": sequences, "label": labels})
+    validate_split_integrity(frames)
     return frames["train"], frames["dev"], frames["test"]
 
 def load_classification_model(
@@ -220,6 +226,193 @@ def create_datasets(
 
     return train_dataset, eval_dataset, test_dataset
 
+
+def validate_split_integrity(frames: Dict[str, pd.DataFrame]) -> None:
+    """Reject duplicate and cross-split sequence leakage."""
+    sequence_sets = {}
+    for split, frame in frames.items():
+        sequences = frame["sequence"].astype(str).str.upper().tolist()
+        duplicates = len(sequences) - len(set(sequences))
+        if duplicates:
+            raise ValueError(
+                f"{split} split contains {duplicates} duplicate sequence(s)"
+            )
+        sequence_sets[split] = set(sequences)
+
+    for left, right in (("train", "dev"), ("train", "test"), ("dev", "test")):
+        overlap = sequence_sets[left] & sequence_sets[right]
+        if overlap:
+            sample = sorted(overlap)[0][:40]
+            raise ValueError(
+                f"sequence leakage between {left} and {right}: "
+                f"{len(overlap)} exact overlap(s), sample={sample!r}"
+            )
+
+
+def encode_class_labels(
+    frames: Dict[str, pd.DataFrame],
+) -> Tuple[Dict[str, pd.DataFrame], Dict[str, int]]:
+    """Map arbitrary integer labels to contiguous model class indices."""
+    raw_labels = sorted(
+        {
+            int(label)
+            for frame in frames.values()
+            for label in frame["label"].tolist()
+        }
+    )
+    label_to_index = {label: index for index, label in enumerate(raw_labels)}
+    encoded = {}
+    for split, frame in frames.items():
+        encoded_frame = frame.copy()
+        encoded_frame["label"] = encoded_frame["label"].map(label_to_index)
+        if encoded_frame["label"].isna().any():
+            raise ValueError(f"{split} split contains an unmappable label")
+        encoded[split] = encoded_frame
+    label_map = {
+        str(index): int(label) for index, label in enumerate(raw_labels)
+    }
+    return encoded, label_map
+
+
+def set_global_seed(seed: int) -> None:
+    """Seed Python, NumPy, and PyTorch before creating the model."""
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def verify_classification_artifact(artifact_dir: Path) -> Dict[str, Any]:
+    """Verify that a saved classification artifact is complete and non-empty."""
+    artifact_dir = Path(artifact_dir)
+    config_payload = json.loads((artifact_dir / "config.json").read_text())
+    auto_map = config_payload.get("auto_map")
+    if auto_map is not None and (
+        not isinstance(auto_map, dict) or not auto_map
+    ):
+        raise RuntimeError(
+            f"classification artifact has an empty or invalid auto_map: {artifact_dir}"
+        )
+    tokenizer_file = (
+        "tokenizer.json"
+        if (artifact_dir / "tokenizer.json").is_file()
+        else "vocab.txt"
+    )
+    module_files = sorted({
+        str(module_reference).split(".", 1)[0] + ".py"
+        for module_reference in (auto_map or {}).values()
+    })
+    required = [
+        "config.json",
+        "model.safetensors",
+        "tokenizer_config.json",
+        tokenizer_file,
+        "label_map.json",
+        "training_metadata.json",
+        *module_files,
+    ]
+    missing = [name for name in required if not (artifact_dir / name).is_file()]
+    if missing:
+        raise RuntimeError(
+            f"classification artifact is incomplete: missing {missing}"
+        )
+    empty = [
+        name
+        for name in required
+        if (artifact_dir / name).stat().st_size == 0
+    ]
+    if empty:
+        raise RuntimeError(f"classification artifact has empty files: {empty}")
+    return {
+        "verified": True,
+        "files": {
+            path.name: {
+                "bytes": path.stat().st_size,
+                "sha256": _sha256_file(path),
+            }
+            for path in sorted(artifact_dir.iterdir())
+            if path.is_file() and path.name != "artifact_manifest.json"
+        },
+    }
+
+
+def save_classification_artifact(
+    model: Any,
+    tokenizer: Any,
+    output_dir: Path,
+    label_map: Dict[str, int],
+    config: Dict[str, Any],
+    dataset_sizes: Dict[str, int],
+    metrics: Dict[str, Any],
+    input_dir: Path,
+) -> Dict[str, Any]:
+    """Persist a complete full-model artifact that prediction can reload."""
+    artifact_dir = Path(output_dir) / "model"
+    artifact_dir.mkdir(parents=True, exist_ok=True)
+
+    model_to_save = model
+    if config.get("use_lora", False):
+        if not hasattr(model, "merge_and_unload"):
+            raise RuntimeError("LoRA model does not support merge_and_unload")
+        model_to_save = model.merge_and_unload()
+
+    model_to_save.save_pretrained(
+        artifact_dir,
+        safe_serialization=True,
+    )
+    tokenizer.save_pretrained(artifact_dir)
+
+    source_model_dir = Path(resolve_model_reference(config["model_name"]))
+    for filename in (
+        "configuration_bert.py",
+        "bert_layers.py",
+        "bert_padding.py",
+        "flash_attn_triton.py",
+    ):
+        source_file = source_model_dir / filename
+        if source_file.is_file():
+            shutil.copy2(source_file, artifact_dir / filename)
+
+    (artifact_dir / "label_map.json").write_text(
+        json.dumps(label_map, indent=2) + "\n"
+    )
+    split_hashes = {
+        split: _sha256_file(Path(input_dir) / f"{split}.csv")
+        for split in ("train", "dev", "test")
+    }
+    metadata = {
+        "seed": config["seed"],
+        "num_labels": len(label_map),
+        "label_map": label_map,
+        "config": config,
+        "dataset_sizes": dataset_sizes,
+        "split_sha256": split_hashes,
+        "metrics": metrics,
+    }
+    (artifact_dir / "training_metadata.json").write_text(
+        json.dumps(metadata, indent=2) + "\n"
+    )
+
+    verification = verify_classification_artifact(artifact_dir)
+    manifest = {
+        "artifact_dir": str(artifact_dir),
+        "model_type": "peft_merged" if config.get("use_lora", False) else "full",
+        **verification,
+    }
+    (artifact_dir / "artifact_manifest.json").write_text(
+        json.dumps(manifest, indent=2) + "\n"
+    )
+    return manifest
+
 # ==============================================================================
 # Main Function (main logic extracted from use case)
 # ==============================================================================
@@ -285,10 +478,15 @@ def run_classify_dna_sequences(
         input_dir,
         validate_sequences=config.get("validate_sequences", True),
     )
+    set_global_seed(config["seed"])
 
-    # Determine number of unique labels
-    all_labels = list(train_df['label']) + list(dev_df['label']) + list(test_df['label'])
-    num_labels = len(set(all_labels))
+    encoded_frames, label_map = encode_class_labels(
+        {"train": train_df, "dev": dev_df, "test": test_df}
+    )
+    train_df = encoded_frames["train"]
+    dev_df = encoded_frames["dev"]
+    test_df = encoded_frames["test"]
+    num_labels = len(label_map)
     print(f"Found {num_labels} unique labels")
 
     print("Loading model and tokenizer...")
@@ -337,6 +535,9 @@ def run_classify_dna_sequences(
         greater_is_better=True,
         no_cuda=not use_cuda,
         fp16=use_cuda,
+        seed=config["seed"],
+        data_seed=config["seed"],
+        save_safetensors=True,
     )
 
     # Initialize trainer
@@ -374,6 +575,25 @@ def run_classify_dna_sequences(
     report = classification_report(y_true, y_pred)
     print(report)
 
+    artifact_manifest = save_classification_artifact(
+        model=trainer.model,
+        tokenizer=tokenizer,
+        output_dir=output_dir,
+        label_map=label_map,
+        config=config,
+        dataset_sizes={
+            "train": len(train_dataset),
+            "dev": len(eval_dataset),
+            "test": len(test_dataset),
+        },
+        metrics={
+            "test_accuracy": float(test_accuracy),
+            "classification_report": report,
+        },
+        input_dir=input_dir,
+    )
+    model_path = Path(artifact_manifest["artifact_dir"])
+
     # Save results
     results_file = output_dir / 'test_results.txt'
     with open(results_file, 'w') as f:
@@ -389,10 +609,14 @@ def run_classify_dna_sequences(
     return {
         "test_accuracy": test_accuracy,
         "classification_report": report,
-        "model_path": str(output_dir),
+        "model_path": str(model_path),
         "results_file": str(results_file),
+        "artifact_verified": True,
+        "artifact_manifest": artifact_manifest,
         "metadata": {
             "num_labels": num_labels,
+            "label_map": label_map,
+            "seed": config["seed"],
             "dataset_sizes": {
                 "train": len(train_dataset),
                 "dev": len(eval_dataset),
@@ -428,6 +652,12 @@ def main():
                        help='Evaluation batch size')
     parser.add_argument('--learning_rate', type=float, default=None,
                        help='Optimizer learning rate')
+    parser.add_argument('--seed', type=int, default=None,
+                       help='Random seed for reproducible training')
+    parser.add_argument('--device',
+                       choices=['auto', 'cuda', 'cpu'],
+                       default=None,
+                       help='Device to use for training')
     parser.add_argument('--config', '-c',
                        help='Config file (JSON)')
 
@@ -443,6 +673,8 @@ def main():
             "batch_size_train": args.batch_size_train,
             "batch_size_eval": args.batch_size_eval,
             "learning_rate": args.learning_rate,
+            "seed": args.seed,
+            "device": args.device,
         }.items()
         if value is not None
     }

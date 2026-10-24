@@ -32,9 +32,10 @@ _INTEGER_KEYS = {
     "warmup_steps",
     "clusters",
     "default_num_labels",
+    "seed",
 }
 _NUMBER_KEYS = {"learning_rate", "weight_decay"}
-_POSITIVE_INTEGER_KEYS = _INTEGER_KEYS - {"warmup_steps"}
+_POSITIVE_INTEGER_KEYS = _INTEGER_KEYS - {"warmup_steps", "seed"}
 _ALLOWED_KEYS = (
     _STRING_KEYS | _BOOLEAN_KEYS | _INTEGER_KEYS | _NUMBER_KEYS | {"lora"}
 )
@@ -133,6 +134,8 @@ def validate_config(config: Mapping[str, Any], source: Path | None = None) -> No
         if key in _POSITIVE_INTEGER_KEYS and value < 1:
             raise ValueError(f"configuration {key} must be positive: {label}")
         if key == "warmup_steps" and value < 0:
+            raise ValueError(f"configuration {key} must be non-negative: {label}")
+        if key == "seed" and value < 0:
             raise ValueError(f"configuration {key} must be non-negative: {label}")
         if key == "learning_rate" and value <= 0:
             raise ValueError(f"configuration {key} must be positive: {label}")

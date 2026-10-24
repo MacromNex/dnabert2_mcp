@@ -169,30 +169,36 @@ python scripts/analyze_sequence_similarity.py \
 #### DNA Sequence Prediction
 
 ```bash
+export DNABERT2_MODEL_ROOTS="/data1024/macromnex/evidence/dnabert2_mcp/artifacts"
+
 # Predict single sequence
 python scripts/predict_dna_sequences.py \
   --sequence "ACGTTAGCATCGGATCTATCTATCGACACTTGGTTATC" \
-  --model_path results/trained_model \
+  --model_path "$DNABERT2_MODEL_ROOTS/classification/model" \
   --device auto
 
 # Batch prediction
 python scripts/predict_dna_sequences.py \
   --input examples/data/test.csv \
-  --model_path results/trained_model \
+  --model_path "$DNABERT2_MODEL_ROOTS/classification/model" \
   --output results/predictions.csv
 ```
 
 `--max_length` controls tokenization length and `--batch_size` controls how
 many sequences are scored per forward pass.
+`--model_path` is required and must point to a complete, trusted model directory.
 
 #### DNA Sequence Classification (Model Training)
 
 ```bash
+export DNABERT2_MODEL_ROOTS="/data1024/macromnex/evidence/dnabert2_mcp/artifacts"
+
 # Train classification model with LoRA
 python scripts/classify_dna_sequences.py \
   --input examples/data \
-  --output results/classification \
+  --output "$DNABERT2_MODEL_ROOTS/classification" \
   --epochs 3 \
+  --seed 42 \
   --use_lora \
   --learning_rate 2e-5
 ```
@@ -444,7 +450,7 @@ Use extract_dna_embeddings to process @examples/data/dev.csv with pooling "mean"
 ```
 
 **Expected Output:**
-- Embeddings shape: (15, 768) for 15 sequences in dev.csv
+- Embeddings shape: (4, 768) for 4 sequences in dev.csv
 - Saved as .npy file with metadata
 - Processing time depends on device and sequence count
 
@@ -455,21 +461,23 @@ Use extract_dna_embeddings to process @examples/data/dev.csv with pooling "mean"
 **Using Script:**
 ```bash
 mamba activate ./env
+export DNABERT2_MODEL_ROOTS="/data1024/macromnex/evidence/dnabert2_mcp/artifacts"
 python scripts/classify_dna_sequences.py \
   --input examples/data \
-  --output results/classification \
+  --output "$DNABERT2_MODEL_ROOTS/classification" \
   --epochs 3 \
+  --seed 42 \
   --use_lora \
   --learning_rate 2e-5
 ```
 
 **Using MCP (in Claude Code):**
 ```
-Submit DNA classification training for dataset in @examples/data with epochs 3, use_lora true, and output_dir "results/classification"
+Submit DNA classification training for dataset in @examples/data with epochs 3, seed 42, use_lora true, and output_dir "/data1024/macromnex/evidence/dnabert2_mcp/artifacts/classification"
 ```
 
 **Expected Output:**
-- Trained model files in results/classification/
+- Complete loadable artifact in `$DNABERT2_MODEL_ROOTS/classification/model/`
 - Training metrics and test results
 - Job tracking via submit API
 
@@ -494,7 +502,7 @@ Use analyze_sequence_similarity on @examples/data/dev.csv with metric "cosine", 
 ```
 
 **Expected Output:**
-- Similarity matrix (15x15) for pairwise comparisons
+- Similarity matrix shape follows the selected input fixture (4x4 for `dev.csv`)
 - Cluster assignments for each sequence
 - PCA visualization plot (if visualization enabled)
 
@@ -527,9 +535,13 @@ The `examples/data/` directory contains sample data for testing:
 
 | File | Description | Sequences | Format | Use With |
 |------|-------------|-----------|---------|----------|
-| `train.csv` | Training data with binary labels | 100 | sequence,label | Classification training |
-| `dev.csv` | Validation data with binary labels | 15 | sequence,label | Testing and validation |
-| `test.csv` | Test data with binary labels | 100 | sequence,label | Model evaluation |
+| `train.csv` | Training data with binary labels | 12 | sequence,label | Classification training |
+| `dev.csv` | Validation data with binary labels | 4 | sequence,label | Testing and validation |
+| `test.csv` | Test data with binary labels | 4 | sequence,label | Model evaluation |
+
+The bundled splits are deterministic synthetic fixtures generated with seed
+`20261025`. They are disjoint by exact sequence and are documented in
+`examples/data/README.md`; they are not a biological benchmark.
 
 ### Data Format
 
@@ -554,9 +566,9 @@ The `configs/` directory contains configuration templates:
 |--------|-------------|------------|
 | `default_config.json` | Shared runtime configuration | Model, trust policy, device |
 | `extract_dna_embeddings_config.json` | Embedding extraction settings | Pooling, batch size, device |
-| `classify_dna_sequences_config.json` | Training and LoRA configuration | Epochs, learning rate, LoRA settings |
+| `classify_dna_sequences_config.json` | Training and LoRA configuration | Epochs, seed, learning rate, LoRA settings |
 | `analyze_sequence_similarity_config.json` | Similarity metrics and clustering | Metrics, clustering options |
-| `predict_dna_sequences_config.json` | Prediction and evaluation settings | Base model, labels, max length, batch size |
+| `predict_dna_sequences_config.json` | Prediction runtime settings | Device, max length, batch size, validation |
 
 ### Configuration Example
 

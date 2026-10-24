@@ -49,6 +49,7 @@ class RecordingClassifier(torch.nn.Module):
     def __init__(self):
         super().__init__()
         self.anchor = torch.nn.Parameter(torch.zeros(1))
+        self.config = type("Config", (), {"num_labels": 4})()
 
     def forward(self, input_ids=None, attention_mask=None, **kwargs):
         return type(
@@ -266,12 +267,15 @@ def test_classification_cli_accepts_learning_rate(monkeypatch, tmp_path):
             "0.001",
             "--epochs",
             "1",
+            "--device",
+            "cpu",
         ],
     )
     classifier.main()
 
     assert captured["learning_rate"] == 0.001
     assert captured["epochs"] == 1
+    assert captured["device"] == "cpu"
 
 
 def test_config_loader_flattens_tracked_configs():
@@ -288,7 +292,6 @@ def test_config_loader_flattens_tracked_configs():
     assert classify["batch_size_train"] == 8
     assert analyze["clusters"] == 2
     assert analyze["metric"] == "cosine"
-    assert predict["model_name"] == "zhihan1996/DNABERT-2-117M"
     assert predict["max_length"] == 512
 
 
@@ -407,6 +410,7 @@ def test_submit_tools_forward_advertised_controls(monkeypatch):
     server.submit_dna_classification(
         input_dir="/data/fixture",
         learning_rate=0.001,
+        seed=123,
     )
     server.submit_dna_embeddings_v2(
         input_file="/data/fixture/input.fasta",
@@ -414,6 +418,7 @@ def test_submit_tools_forward_advertised_controls(monkeypatch):
     )
 
     assert calls[0]["args"]["learning_rate"] == 0.001
+    assert calls[0]["args"]["seed"] == 123
     assert calls[1]["args"]["validate_sequences"] is False
 
 
@@ -579,71 +584,6 @@ def test_classification_loader_honors_trust_remote_code(monkeypatch):
     assert calls == [("model", False), ("tokenizer", False)]
 
 
-def test_prediction_base_model_uses_resolved_config(monkeypatch):
-    import scripts.predict_dna_sequences as predictor
-
-    calls = {}
-
-    class FakeBertConfig:
-        num_labels = None
-
-    class FakeModel:
-        pass
-
-    class FakeTokenizer:
-        pass
-
-    def from_pretrained(model_name):
-        calls["config_model_name"] = model_name
-        return FakeBertConfig()
-
-    def model_from_pretrained(model_name, **kwargs):
-        calls["model_name"] = model_name
-        calls["num_labels"] = kwargs["config"].num_labels
-        calls["trust_remote_code"] = kwargs["trust_remote_code"]
-        return FakeModel()
-
-    def tokenizer_from_pretrained(model_name, **kwargs):
-        calls["tokenizer_model_name"] = model_name
-        calls["tokenizer_trust_remote_code"] = kwargs["trust_remote_code"]
-        return FakeTokenizer()
-
-    def resolve_reference(model_name):
-        calls["resolved_input"] = model_name
-        return model_name
-
-    monkeypatch.setattr(predictor, "resolve_model_reference", resolve_reference)
-    monkeypatch.setattr(predictor.BertConfig, "from_pretrained", from_pretrained)
-    monkeypatch.setattr(
-        predictor.AutoModelForSequenceClassification,
-        "from_pretrained",
-        model_from_pretrained,
-    )
-    monkeypatch.setattr(
-        predictor.AutoTokenizer,
-        "from_pretrained",
-        tokenizer_from_pretrained,
-    )
-
-    predictor.load_prediction_model(
-        config={
-            "model_name": "fixture/base-model",
-            "default_num_labels": 3,
-            "trust_remote_code": False,
-        }
-    )
-
-    assert calls == {
-        "resolved_input": "fixture/base-model",
-        "config_model_name": "fixture/base-model",
-        "model_name": "fixture/base-model",
-        "num_labels": 3,
-        "trust_remote_code": False,
-        "tokenizer_model_name": "fixture/base-model",
-        "tokenizer_trust_remote_code": False,
-    }
-
-
 def test_prediction_honors_batch_size(monkeypatch, tmp_path):
     import scripts.predict_dna_sequences as predictor
 
@@ -653,6 +593,7 @@ def test_prediction_honors_batch_size(monkeypatch, tmp_path):
         def __init__(self):
             super().__init__()
             self.anchor = torch.nn.Parameter(torch.zeros(1))
+            self.config = type("Config", (), {"num_labels": 2})()
 
         def forward(self, input_ids=None, attention_mask=None, **kwargs):
             batch = input_ids.shape[0]
@@ -665,11 +606,17 @@ def test_prediction_honors_batch_size(monkeypatch, tmp_path):
         "load_prediction_model",
         lambda model_path, config=None: (BatchClassifier(), tokenizer),
     )
+    monkeypatch.setattr(
+        predictor,
+        "load_prediction_artifact",
+        lambda model_path: (tmp_path / "model", {"0": 0, "1": 1}),
+    )
     input_file = tmp_path / "sequences.csv"
     input_file.write_text("sequence\nAAAA\nCCCC\nGGGG\n")
 
     result = predictor.run_predict_dna_sequences(
         input_file=str(input_file),
+        model_path=str(tmp_path / "model"),
         config={"device": "cpu", "batch_size": 2, "max_length": 9},
     )
 
@@ -708,9 +655,15 @@ def test_validate_sequences_false_is_honored_by_model_entrypoints():
 def test_classification_data_can_disable_alphabet_validation(tmp_path):
     from scripts.classify_dna_sequences import load_classification_data
 
-    for split in ("train", "dev", "test"):
+    split_rows = {
+        "train": [("ACGTX", 0), ("TGCAA", 1)],
+        "dev": [("GGGGX", 0), ("TTTTY", 1)],
+        "test": [("CCCCX", 0), ("AAAAY", 1)],
+    }
+    for split, rows in split_rows.items():
         (tmp_path / f"{split}.csv").write_text(
-            "sequence,label\nACGTX,0\nACGTY,1\n"
+            "sequence,label\n"
+            + "".join(f"{sequence},{label}\n" for sequence, label in rows)
         )
 
     train, dev, test = load_classification_data(
@@ -772,6 +725,8 @@ def test_prediction_batch_size_is_exposed_and_forwarded(monkeypatch, tmp_path):
             "predict_dna_sequences.py",
             "--sequence",
             "ACGT",
+            "--model_path",
+            "/fixture/model",
             "--batch_size",
             "7",
         ],
@@ -789,7 +744,11 @@ def test_prediction_batch_size_is_exposed_and_forwarded(monkeypatch, tmp_path):
         run_predict_dna_sequences = staticmethod(fake_sync)
 
     monkeypatch.setitem(sys.modules, "predict_dna_sequences", RealModule())
-    server.predict_dna_sequences(sequence="ACGT", batch_size=7)
+    server.predict_dna_sequences(
+        model_path="/fixture/model",
+        sequence="ACGT",
+        batch_size=7,
+    )
     assert sync_calls[-1]["batch_size"] == 7
 
     submit_calls = []
@@ -801,6 +760,7 @@ def test_prediction_batch_size_is_exposed_and_forwarded(monkeypatch, tmp_path):
     monkeypatch.setattr(server.job_manager, "submit_job", record_submit)
     server.submit_dna_prediction(
         input_file=str(tmp_path / "sequences.csv"),
+        model_path="/fixture/model",
         batch_size=7,
     )
     assert submit_calls[-1]["args"]["batch_size"] == 7
@@ -813,6 +773,7 @@ def test_prediction_can_omit_probabilities(monkeypatch, tmp_path):
         def __init__(self):
             super().__init__()
             self.anchor = torch.nn.Parameter(torch.zeros(1))
+            self.config = type("Config", (), {"num_labels": 2})()
 
         def forward(self, input_ids=None, attention_mask=None, **kwargs):
             batch = input_ids.shape[0]
@@ -830,11 +791,17 @@ def test_prediction_can_omit_probabilities(monkeypatch, tmp_path):
             RecordingTokenizer(),
         ),
     )
+    monkeypatch.setattr(
+        predictor,
+        "load_prediction_artifact",
+        lambda model_path: (tmp_path / "model", {"0": 0, "1": 1}),
+    )
     input_file = tmp_path / "sequences.csv"
     input_file.write_text("sequence\nAAAA\nCCCC\n")
 
     result = predictor.run_predict_dna_sequences(
         input_file=str(input_file),
+        model_path=str(tmp_path / "model"),
         config={
             "device": "cpu",
             "batch_size": 2,
@@ -880,7 +847,7 @@ def test_classification_training_honors_cpu_device(monkeypatch, tmp_path):
 
     class FakeTrainer:
         def __init__(self, **kwargs):
-            pass
+                self.model = kwargs["model"]
 
         def train(self):
             return None
@@ -902,6 +869,14 @@ def test_classification_training_honors_cpu_device(monkeypatch, tmp_path):
     monkeypatch.setattr(classifier, "Trainer", FakeTrainer)
     monkeypatch.setattr(classifier, "classification_report", lambda *args: "report")
     monkeypatch.setattr(classifier.torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(
+        classifier,
+        "save_classification_artifact",
+        lambda **kwargs: {
+            "artifact_dir": str(tmp_path / "model"),
+            "verified": True,
+        },
+    )
 
     classifier.run_classify_dna_sequences(
         input_dir=tmp_path,
@@ -1013,7 +988,7 @@ def test_similarity_runner_uses_shared_config(monkeypatch):
     assert captured["trust_remote_code"] is False
 
 
-def test_prediction_runner_uses_shared_config(monkeypatch):
+def test_prediction_runner_uses_shared_config(monkeypatch, tmp_path):
     import scripts.predict_dna_sequences as predictor
 
     shared = {
@@ -1026,14 +1001,24 @@ def test_prediction_runner_uses_shared_config(monkeypatch):
         "load_config_file",
         lambda *args, defaults=None, **kwargs: {**defaults, **shared},
     )
+    monkeypatch.setattr(
+        predictor,
+        "load_prediction_artifact",
+        lambda model_path: (tmp_path / "model", {"0": 0, "1": 1}),
+    )
     captured = {}
 
     def load_model(model_path=None, config=None):
         captured.update(config)
-        return RecordingClassifier(), RecordingTokenizer()
+        model = RecordingClassifier()
+        model.config.num_labels = 2
+        return model, RecordingTokenizer()
 
     monkeypatch.setattr(predictor, "load_prediction_model", load_model)
-    result = predictor.run_predict_dna_sequences(sequence="ACGT")
+    result = predictor.run_predict_dna_sequences(
+        sequence="ACGT",
+        model_path=str(tmp_path / "model"),
+    )
 
     assert len(result["predictions"]) == 1
     assert captured["model_name"] == "shared/model"
@@ -1180,8 +1165,19 @@ def test_invalid_single_sequences_fail_before_model_loading(monkeypatch):
         "load_prediction_model",
         lambda *args, **kwargs: pytest.fail("prediction model must not load"),
     )
+    monkeypatch.setattr(
+        predictor,
+        "load_prediction_artifact",
+        lambda model_path: (
+            Path(model_path),
+            {"0": 0, "1": 1},
+        ),
+    )
     with pytest.raises(ValueError, match="invalid DNA character"):
-        predictor.run_predict_dna_sequences(sequence="ACGTX")
+        predictor.run_predict_dna_sequences(
+            sequence="ACGTX",
+            model_path="/fixture/model",
+        )
 
 
 def test_async_shared_device_is_not_overridden(monkeypatch):
@@ -1200,7 +1196,11 @@ def test_async_shared_device_is_not_overridden(monkeypatch):
 
     monkeypatch.setattr(server.job_manager, "submit_job", record_submit)
     server.submit_dna_embeddings_v2(input_file="/data/fixture.csv", device=None)
-    server.submit_dna_prediction(input_file="/data/fixture.csv", device=None)
+    server.submit_dna_prediction(
+        input_file="/data/fixture.csv",
+        model_path="/data/fixture/model",
+        device=None,
+    )
 
     assert "device" not in calls[0]["args"]
     assert "device" not in calls[1]["args"]
