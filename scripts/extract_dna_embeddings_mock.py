@@ -8,11 +8,19 @@ model infrastructure.
 """
 
 import numpy as np
-import pandas as pd
 from pathlib import Path
 from typing import Optional, Dict, Any
 import json
+import hashlib
 import time
+import csv
+from lib.io import load_sequence_records
+
+
+def _mock_embedding(sequence: str, pooling: str, dimension: int = 768) -> np.ndarray:
+    payload = f"{pooling}:{sequence}".encode("utf-8")
+    seed = int.from_bytes(hashlib.sha256(payload).digest()[:8], "big")
+    return np.random.default_rng(seed).standard_normal(dimension).astype(np.float32)
 
 
 def run_extract_dna_embeddings(
@@ -35,30 +43,16 @@ def run_extract_dna_embeddings(
     """
     print(f"Mock DNABERT-2: Loading data from {input_file}")
 
-    # Read input data
-    if input_file.endswith('.tsv'):
-        df = pd.read_csv(input_file, sep='\t')
-    else:
-        df = pd.read_csv(input_file)
-
-    if 'sequence' not in df.columns:
-        raise ValueError("Input file must have a 'sequence' column")
-
-    num_sequences = len(df)
+    sequences, labels = load_sequence_records(input_file)
+    num_sequences = len(sequences)
     print(f"Mock DNABERT-2: Processing {num_sequences} sequences with {pooling} pooling")
 
     # Simulate processing time
     time.sleep(0.5 + num_sequences * 0.01)
 
-    # Generate mock embeddings (768 dimensions like DNABERT-2)
-    np.random.seed(42)  # Reproducible results
-    embeddings = np.random.randn(num_sequences, 768).astype(np.float32)
-
-    # Add some structure based on sequence length for realism
-    for i, sequence in enumerate(df['sequence']):
-        seq_len = len(sequence)
-        # Longer sequences have slightly different embedding patterns
-        embeddings[i] += np.random.randn(768) * (seq_len / 1000)
+    embeddings = np.stack(
+        [_mock_embedding(sequence, pooling) for sequence in sequences]
+    )
 
     # Create metadata
     metadata = {
@@ -67,6 +61,7 @@ def run_extract_dna_embeddings(
         "pooling": pooling,
         "device": device,
         "model": "DNABERT-2-117M (mock)",
+        "backend": "mock",
         "processing_time": 0.5 + num_sequences * 0.01
     }
 
@@ -89,8 +84,8 @@ def run_extract_dna_embeddings(
 
         # Save processed sequences info
         sequences_info = {
-            "sequences": df['sequence'].tolist(),
-            "labels": df['label'].tolist() if 'label' in df.columns else None,
+            "sequences": sequences,
+            "labels": labels,
             "num_sequences": num_sequences
         }
         sequences_path = output_dir / "sequences.json"
@@ -115,20 +110,19 @@ def main():
     """Test the mock implementation."""
     import tempfile
 
-    # Test with sample data
-    test_data = {
-        "sequence": [
-            "ATGCGTACGTAGCTAGCTAGC",
-            "CGATCGATCGATCGATCGAT",
-            "TTTTAAAGGGCCCAAATTTG"
-        ],
-        "label": [0, 1, 0]
-    }
+    test_rows = [
+        ("ATGCGTACGTAGCTAGCTAGC", 0),
+        ("CGATCGATCGATCGATCGAT", 1),
+        ("TTTTAAAGGGCCCAAATTTG", 0),
+    ]
 
     with tempfile.TemporaryDirectory() as temp_dir:
         # Create test file
         test_file = Path(temp_dir) / "test.csv"
-        pd.DataFrame(test_data).to_csv(test_file, index=False)
+        with test_file.open("w", newline="") as handle:
+            writer = csv.writer(handle)
+            writer.writerow(["sequence", "label"])
+            writer.writerows(test_rows)
 
         # Run mock extraction
         result = run_extract_dna_embeddings(

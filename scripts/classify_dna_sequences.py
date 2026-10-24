@@ -34,6 +34,8 @@ from transformers import (
 )
 from transformers.models.bert.configuration_bert import BertConfig
 from torch.utils.data import Dataset
+from lib.config import load_config_file, merge_config, validate_config
+from lib.io import load_sequence_records
 from lib.model_security import resolve_model_reference
 
 # Optional PEFT for LoRA
@@ -58,6 +60,7 @@ DEFAULT_CONFIG = {
     "device": "auto",
     "trust_remote_code": True,
     "use_lora": False,
+    "validate_sequences": True,
     "lora": {
         "r": 8,
         "lora_alpha": 32,
@@ -103,19 +106,28 @@ class DNADataset(Dataset):
 # ==============================================================================
 # Core Functions (extracted and simplified from use case)
 # ==============================================================================
-def load_classification_data(data_path: Path) -> tuple:
-    """Load training, validation, and test data."""
-    train_df = pd.read_csv(data_path / 'train.csv')
-    dev_df = pd.read_csv(data_path / 'dev.csv')
-    test_df = pd.read_csv(data_path / 'test.csv')
-
-    return train_df, dev_df, test_df
+def load_classification_data(
+    data_path: Path,
+    validate_sequences: bool = True,
+) -> tuple:
+    """Load and validate training, validation, and test data."""
+    frames = {}
+    for split in ("train", "dev", "test"):
+        sequences, labels = load_sequence_records(
+            data_path / f"{split}.csv",
+            validate=validate_sequences,
+        )
+        if labels is None:
+            raise ValueError(f"{split}.csv must contain a label column")
+        frames[split] = pd.DataFrame({"sequence": sequences, "label": labels})
+    return frames["train"], frames["dev"], frames["test"]
 
 def load_classification_model(
     num_labels: int = 2,
     use_lora: bool = False,
     model_name: str = None,
-    lora_config: Dict = None
+    lora_config: Dict = None,
+    trust_remote_code: bool = True,
 ) -> tuple:
     """Load DNABERT-2 model for classification."""
     if model_name is None:
@@ -128,20 +140,20 @@ def load_classification_model(
         config.num_labels = num_labels
         model = AutoModelForSequenceClassification.from_pretrained(
             model_name,
-            trust_remote_code=DEFAULT_CONFIG["trust_remote_code"],
+            trust_remote_code=trust_remote_code,
             config=config
         )
     except Exception:
         # Fall back to older version
         model = AutoModelForSequenceClassification.from_pretrained(
             model_name,
-            trust_remote_code=DEFAULT_CONFIG["trust_remote_code"],
+            trust_remote_code=trust_remote_code,
             num_labels=num_labels
         )
 
     tokenizer = AutoTokenizer.from_pretrained(
         model_name,
-        trust_remote_code=DEFAULT_CONFIG["trust_remote_code"]
+        trust_remote_code=trust_remote_code
     )
 
     if use_lora:
@@ -243,7 +255,11 @@ def run_classify_dna_sequences(
         >>> print(result['test_accuracy'])
     """
     # Setup configuration
-    config = {**DEFAULT_CONFIG, **(config or {}), **kwargs}
+    provided_config = config or {}
+    config = load_config_file(None, defaults=DEFAULT_CONFIG)
+    config = merge_config(config, provided_config)
+    config = merge_config(config, kwargs)
+    validate_config(config)
 
     # Validate inputs
     input_dir = Path(input_dir)
@@ -265,7 +281,10 @@ def run_classify_dna_sequences(
         output_dir.mkdir(exist_ok=True)
 
     print("Loading data...")
-    train_df, dev_df, test_df = load_classification_data(input_dir)
+    train_df, dev_df, test_df = load_classification_data(
+        input_dir,
+        validate_sequences=config.get("validate_sequences", True),
+    )
 
     # Determine number of unique labels
     all_labels = list(train_df['label']) + list(dev_df['label']) + list(test_df['label'])
@@ -277,7 +296,8 @@ def run_classify_dna_sequences(
         num_labels=num_labels,
         use_lora=config.get("use_lora", False),
         model_name=config.get("model_name"),
-        lora_config=config.get("lora")
+        lora_config=config.get("lora"),
+        trust_remote_code=config.get("trust_remote_code", True),
     )
 
     print("Creating datasets...")
@@ -291,6 +311,13 @@ def run_classify_dna_sequences(
     data_collator = DataCollatorWithPadding(tokenizer)
 
     # Training arguments
+    requested_device = config.get("device", "auto")
+    if requested_device == "auto":
+        requested_device = "cuda" if torch.cuda.is_available() else "cpu"
+    if requested_device == "cuda" and not torch.cuda.is_available():
+        raise RuntimeError("CUDA was requested but is not available")
+    use_cuda = requested_device == "cuda"
+
     training_args = TrainingArguments(
         output_dir=str(output_dir),
         num_train_epochs=config["epochs"],
@@ -298,6 +325,7 @@ def run_classify_dna_sequences(
         per_device_eval_batch_size=config["batch_size_eval"],
         warmup_steps=config["warmup_steps"],
         weight_decay=config["weight_decay"],
+        learning_rate=config["learning_rate"],
         logging_dir=str(output_dir / 'logs'),
         logging_steps=100,
         evaluation_strategy="steps",
@@ -307,7 +335,8 @@ def run_classify_dna_sequences(
         load_best_model_at_end=True,
         metric_for_best_model="accuracy",
         greater_is_better=True,
-        fp16=torch.cuda.is_available(),  # Use fp16 if CUDA available
+        no_cuda=not use_cuda,
+        fp16=use_cuda,
     )
 
     # Initialize trainer
@@ -386,26 +415,37 @@ def main():
                        help='Input directory with train.csv, dev.csv, test.csv')
     parser.add_argument('--output', '-o',
                        help='Output directory to save model and results')
-    parser.add_argument('--epochs', type=int, default=3,
+    parser.add_argument('--epochs', type=int, default=None,
                        help='Number of training epochs')
-    parser.add_argument('--max_length', type=int, default=100,
+    parser.add_argument('--max_length', type=int, default=None,
                        help='Maximum sequence length')
-    parser.add_argument('--use_lora', action='store_true',
+    parser.add_argument('--use_lora', action=argparse.BooleanOptionalAction,
+                       default=None,
                        help='Use LoRA for efficient fine-tuning')
-    parser.add_argument('--batch_size_train', type=int, default=8,
+    parser.add_argument('--batch_size_train', type=int, default=None,
                        help='Training batch size')
-    parser.add_argument('--batch_size_eval', type=int, default=16,
+    parser.add_argument('--batch_size_eval', type=int, default=None,
                        help='Evaluation batch size')
+    parser.add_argument('--learning_rate', type=float, default=None,
+                       help='Optimizer learning rate')
     parser.add_argument('--config', '-c',
                        help='Config file (JSON)')
 
     args = parser.parse_args()
 
-    # Load config if provided
-    config = None
-    if args.config:
-        with open(args.config) as f:
-            config = json.load(f)
+    config = load_config_file(args.config, defaults=DEFAULT_CONFIG)
+    overrides = {
+        key: value
+        for key, value in {
+            "epochs": args.epochs,
+            "max_length": args.max_length,
+            "use_lora": args.use_lora,
+            "batch_size_train": args.batch_size_train,
+            "batch_size_eval": args.batch_size_eval,
+            "learning_rate": args.learning_rate,
+        }.items()
+        if value is not None
+    }
 
     # Run classification
     try:
@@ -413,11 +453,7 @@ def main():
             input_dir=args.input,
             output_dir=args.output,
             config=config,
-            epochs=args.epochs,
-            max_length=args.max_length,
-            use_lora=args.use_lora,
-            batch_size_train=args.batch_size_train,
-            batch_size_eval=args.batch_size_eval
+            **overrides,
         )
 
         print(f"✅ Success: {result.get('results_file', 'Completed')}")

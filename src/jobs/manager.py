@@ -2,6 +2,7 @@
 
 import uuid
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -78,7 +79,9 @@ class JobManager:
                 cmd = [sys.executable, script_path]
                 for key, value in args.items():
                     if value is not None:
-                        if isinstance(value, list):
+                        if isinstance(value, bool):
+                            cmd.append(f"--{key}" if value else f"--no-{key}")
+                        elif isinstance(value, list):
                             # Handle list arguments (like multiple input files)
                             cmd.extend([f"--{key}"] + [str(v) for v in value])
                         else:
@@ -247,8 +250,18 @@ class JobManager:
         """Save job metadata to disk."""
         meta_file = self.jobs_dir / job_id / "metadata.json"
         meta_file.parent.mkdir(parents=True, exist_ok=True)
-        with open(meta_file, 'w') as f:
-            json.dump(metadata, f, indent=2)
+        temp_file = meta_file.with_name(
+            f".{meta_file.name}.{uuid.uuid4().hex}.tmp"
+        )
+        try:
+            with open(temp_file, 'w') as f:
+                json.dump(metadata, f, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(temp_file, meta_file)
+        finally:
+            if temp_file.exists():
+                temp_file.unlink()
 
     def _load_metadata(self, job_id: str) -> Optional[Dict]:
         """Load job metadata from disk."""

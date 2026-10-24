@@ -18,6 +18,8 @@ sys.path.insert(0, str(SCRIPTS_DIR))
 
 from jobs.manager import job_manager
 from loguru import logger
+from lib.config import load_config_file
+from lib.io import load_sequence_records
 
 # Create MCP server
 mcp = FastMCP("DNABERT_2")
@@ -213,9 +215,8 @@ def extract_dna_embeddings(
     output_file: Optional[str] = None,
     batch_size: int = 32,
     pooling: str = "cls",
-    kmer: int = 6,
     max_seq_length: int = 100,
-    device: str = "auto"
+    device: Optional[str] = None
 ) -> dict:
     """
     Extract DNA sequence embeddings using DNABERT (fast operation for <1000 sequences).
@@ -224,13 +225,12 @@ def extract_dna_embeddings(
     or multiple files, use submit_dna_embeddings for async processing.
 
     Args:
-        input_file: Path to TSV file with DNA sequences (must have 'sequence' column)
-        output_file: Optional output directory to save results
+        input_file: Path to CSV, TSV, or FASTA with DNA sequences
+        output_file: Optional `.npy` path to save embeddings
         batch_size: Batch size for processing (default: 32)
         pooling: Pooling strategy - "cls", "mean", or "max" (default: "cls")
-        kmer: K-mer size for DNABERT - 3, 4, 5, or 6 (default: 6)
         max_seq_length: Maximum sequence length to process (default: 100)
-        device: Device to use - "auto", "cuda", or "cpu" (default: "auto")
+        device: Device override; shared config is used when omitted
 
     Returns:
         Dictionary with:
@@ -248,7 +248,6 @@ def extract_dna_embeddings(
         # Import and run the extraction script
         from extract_dna_embeddings import run_extract_dna_embeddings
 
-        # Convert TSV to CSV format if needed for the script
         input_path = Path(input_file)
         if not input_path.exists():
             return {"status": "error", "error": f"Input file not found: {input_file}"}
@@ -258,61 +257,26 @@ def extract_dna_embeddings(
             run_extract_dna_embeddings,
             input_file=input_file,
             output_file=output_file,
-            pooling="mean" if pooling == "cls" else pooling,  # Map cls to mean for compatibility
-            device=device
+            config=load_config_file(None),
+            pooling=pooling,
+            batch_size=batch_size,
+            max_length=max_seq_length,
+            validate_sequences=True,
+            **({} if device is None else {"device": device}),
         )
 
+        effective_config = result["metadata"]["config"]
         return {
             "status": "success",
             "embeddings_shape": result["embeddings"].shape,
             "num_sequences": result["metadata"]["num_sequences"],
             "output_files": {"embeddings": result.get("output_file")} if result.get("output_file") else {},
-            "config": {
-                "batch_size": batch_size,
-                "pooling": pooling,
-                "kmer": kmer,
-                "max_seq_length": max_seq_length,
-                "device": device
-            }
+            "config": effective_config,
         }
 
     except Exception as e:
-        logger.warning(f"DNABERT-2 model failed, using mock implementation: {e}")
-
-        # Fallback to mock implementation for testing
-        try:
-            from extract_dna_embeddings_mock import run_extract_dna_embeddings as mock_extract
-
-            input_path = Path(input_file)
-            if not input_path.exists():
-                return {"status": "error", "error": f"Input file not found: {input_file}"}
-
-            result = _call_model_script(
-                mock_extract,
-                input_file=input_file,
-                output_file=output_file,
-                pooling="mean" if pooling == "cls" else pooling,
-                device=device
-            )
-
-            return {
-                "status": "success_mock",
-                "embeddings_shape": result["embeddings"].shape,
-                "num_sequences": result["metadata"]["num_sequences"],
-                "output_files": result.get("output_files", {}),
-                "config": {
-                    "batch_size": batch_size,
-                    "pooling": pooling,
-                    "kmer": kmer,
-                    "max_seq_length": max_seq_length,
-                    "device": device
-                },
-                "note": "Using mock DNABERT-2 implementation for testing"
-            }
-
-        except Exception as mock_error:
-            logger.error(f"Both real and mock DNA embeddings extraction failed: {mock_error}")
-            return {"status": "error", "error": f"Real: {str(e)[:100]}... | Mock: {str(mock_error)[:100]}..."}
+        logger.error(f"DNABERT-2 model failed: {e}")
+        return {"status": "error", "error": str(e)}
 
 
 @mcp.tool()
@@ -321,9 +285,8 @@ def extract_dna_embeddings_v2(
     output_file: Optional[str] = None,
     batch_size: int = 32,
     pooling: str = "cls",
-    kmer: int = 6,
     max_seq_length: int = 100,
-    device: str = "auto",
+    device: Optional[str] = None,
     estimate_memory: bool = False,
     validate_sequences: bool = True
 ) -> dict:
@@ -334,13 +297,12 @@ def extract_dna_embeddings_v2(
     For large datasets, use submit_dna_embeddings_v2 for async processing.
 
     Args:
-        input_file: Path to TSV or FASTA file with DNA sequences
+        input_file: Path to CSV, TSV, or FASTA with DNA sequences
         output_file: Optional output directory to save results
         batch_size: Batch size for processing (default: 32)
         pooling: Pooling strategy - "cls", "mean", or "max" (default: "cls")
-        kmer: K-mer size for DNABERT - 3, 4, 5, or 6 (default: 6)
         max_seq_length: Maximum sequence length to process (default: 100)
-        device: Device to use - "auto", "cuda", or "cpu" (default: "auto")
+        device: Device override; shared config is used when omitted
         estimate_memory: If True, only estimate memory usage without processing
         validate_sequences: Whether to validate DNA sequences before processing
 
@@ -357,14 +319,11 @@ def extract_dna_embeddings_v2(
         if estimate_memory:
             # Simple memory estimation (this could be enhanced)
             try:
-                if input_file.endswith('.csv') or input_file.endswith('.tsv'):
-                    import pandas as pd
-                    df = pd.read_csv(input_file, sep='\t' if input_file.endswith('.tsv') else ',')
-                    num_sequences = len(df)
-                else:
-                    # Count sequences in FASTA
-                    with open(input_file, 'r') as f:
-                        num_sequences = sum(1 for line in f if line.startswith('>'))
+                sequences, _ = load_sequence_records(
+                    input_file,
+                    validate=validate_sequences,
+                )
+                num_sequences = len(sequences)
 
                 # Estimate memory: ~3KB per sequence for embeddings + model overhead
                 estimated_memory_mb = (num_sequences * 3 + 1000)  # +1GB for model
@@ -382,59 +341,26 @@ def extract_dna_embeddings_v2(
             run_extract_dna_embeddings,
             input_file=input_file,
             output_file=output_file,
-            pooling="mean" if pooling == "cls" else pooling,
-            device=device
+            config=load_config_file(None),
+            pooling=pooling,
+            batch_size=batch_size,
+            max_length=max_seq_length,
+            validate_sequences=validate_sequences,
+            **({} if device is None else {"device": device}),
         )
 
+        effective_config = result["metadata"]["config"]
         return {
             "status": "success",
             "embeddings_shape": result["embeddings"].shape,
             "num_sequences": result["metadata"]["num_sequences"],
             "output_files": {"embeddings": result.get("output_file")} if result.get("output_file") else {},
-            "config": {
-                "batch_size": batch_size,
-                "pooling": pooling,
-                "kmer": kmer,
-                "max_seq_length": max_seq_length,
-                "device": device,
-                "validate_sequences": validate_sequences
-            }
+            "config": effective_config,
         }
 
     except Exception as e:
-        logger.warning(f"Enhanced DNABERT-2 model failed, using mock implementation: {e}")
-
-        # Fallback to mock implementation for testing
-        try:
-            from extract_dna_embeddings_mock import run_extract_dna_embeddings as mock_extract
-
-            result = _call_model_script(
-                mock_extract,
-                input_file=input_file,
-                output_file=output_file,
-                pooling="mean" if pooling == "cls" else pooling,
-                device=device
-            )
-
-            return {
-                "status": "success_mock",
-                "embeddings_shape": result["embeddings"].shape,
-                "num_sequences": result["metadata"]["num_sequences"],
-                "output_files": result.get("output_files", {}),
-                "config": {
-                    "batch_size": batch_size,
-                    "pooling": pooling,
-                    "kmer": kmer,
-                    "max_seq_length": max_seq_length,
-                    "device": device,
-                    "validate_sequences": validate_sequences
-                },
-                "note": "Using mock DNABERT-2 implementation for testing"
-            }
-
-        except Exception as mock_error:
-            logger.error(f"Both real and mock enhanced DNA embeddings extraction failed: {mock_error}")
-            return {"status": "error", "error": f"Real: {str(e)[:100]}... | Mock: {str(mock_error)[:100]}..."}
+        logger.error(f"Enhanced DNABERT-2 model failed: {e}")
+        return {"status": "error", "error": str(e)}
 
 
 @mcp.tool()
@@ -455,7 +381,7 @@ def analyze_sequence_similarity(
     use submit_sequence_similarity for async processing.
 
     Args:
-        input_file: Path to CSV file with 'sequence' column (optional)
+        input_file: Path to CSV, TSV, or FASTA with DNA sequences (optional)
         seq1: First sequence for pairwise comparison (optional)
         seq2: Second sequence for pairwise comparison (optional)
         output_dir: Path to save results (optional)
@@ -486,9 +412,10 @@ def analyze_sequence_similarity(
             seq1=seq1,
             seq2=seq2,
             output_dir=output_dir,
+            config=load_config_file(None),
             metric=metric,
             pooling=pooling,
-            clusters=clusters if clusters > 1 else None,
+            clusters=clusters,
             visualize=visualize
         )
 
@@ -509,8 +436,9 @@ def predict_dna_sequences(
     sequence: Optional[str] = None,
     model_path: Optional[str] = None,
     output_file: Optional[str] = None,
-    device: str = "auto",
-    max_length: int = 512
+    device: Optional[str] = None,
+    max_length: int = 512,
+    batch_size: int = 16,
 ) -> dict:
     """
     Make predictions on DNA sequences using DNABERT-2.
@@ -519,12 +447,13 @@ def predict_dna_sequences(
     use submit_dna_prediction for async processing.
 
     Args:
-        input_file: Path to CSV file with 'sequence' column (optional)
+        input_file: Path to CSV, TSV, or FASTA with DNA sequences (optional)
         sequence: Single DNA sequence string (optional)
         model_path: Path to fine-tuned model directory (optional)
         output_file: Path to save predictions as CSV (optional)
-        device: Device to use - "auto", "cuda", or "cpu" (default: "auto")
+        device: Device override; shared config is used when omitted
         max_length: Maximum sequence length for tokenization (default: 512)
+        batch_size: Number of sequences per inference batch (default: 16)
 
     Returns:
         Dictionary with predictions, accuracy metrics, and metadata
@@ -548,8 +477,10 @@ def predict_dna_sequences(
             sequence=sequence,
             model_path=model_path,
             output_file=output_file,
-            device=device,
-            max_length=max_length
+            config=load_config_file(None),
+            max_length=max_length,
+            batch_size=batch_size,
+            **({} if device is None else {"device": device}),
         )
 
         return {"status": "success", **result}
@@ -646,7 +577,8 @@ def submit_dna_classification(
             "max_length": max_length,
             "use_lora": use_lora,
             "batch_size_train": batch_size_train,
-            "batch_size_eval": batch_size_eval
+            "batch_size_eval": batch_size_eval,
+            "learning_rate": learning_rate,
         },
         job_name=job_name or f"classification_{Path(input_dir).name}"
     )
@@ -669,7 +601,7 @@ def submit_sequence_similarity(
     Can take >10 minutes for datasets with hundreds of sequences.
 
     Args:
-        input_file: Path to CSV file with DNA sequences
+        input_file: Path to CSV, TSV, or FASTA with DNA sequences
         output_dir: Directory to save outputs
         metric: Similarity metric - "cosine" or "euclidean"
         pooling: Pooling strategy - "mean" or "max"
@@ -689,11 +621,8 @@ def submit_sequence_similarity(
         "pooling": pooling
     }
 
-    if clusters and clusters > 1:
-        args["clusters"] = clusters
-
-    if visualize:
-        args["visualize"] = True
+    args["clusters"] = clusters
+    args["visualize"] = visualize
 
     return job_manager.submit_job(
         script_path=script_path,
@@ -707,8 +636,9 @@ def submit_dna_prediction(
     input_file: str,
     model_path: Optional[str] = None,
     output_file: Optional[str] = None,
-    device: str = "auto",
+    device: Optional[str] = None,
     max_length: int = 512,
+    batch_size: int = 16,
     job_name: Optional[str] = None
 ) -> dict:
     """
@@ -718,11 +648,12 @@ def submit_dna_prediction(
     Can take >10 minutes for datasets with thousands of sequences.
 
     Args:
-        input_file: Path to CSV file with DNA sequences
+        input_file: Path to CSV, TSV, or FASTA with DNA sequences
         model_path: Path to fine-tuned model directory (optional)
         output_file: Path to save predictions as CSV (optional)
-        device: Device to use for computation
+        device: Device override; shared config is used when omitted
         max_length: Maximum sequence length for tokenization
+        batch_size: Number of sequences per inference batch
         job_name: Optional name for the job
 
     Returns:
@@ -732,9 +663,12 @@ def submit_dna_prediction(
 
     args = {
         "input": input_file,
-        "device": device,
-        "max_length": max_length
+        "max_length": max_length,
+        "batch_size": batch_size,
     }
+
+    if device is not None:
+        args["device"] = device
 
     if model_path:
         args["model_path"] = model_path
@@ -896,9 +830,8 @@ def submit_dna_embeddings(
     input_file: str,
     batch_size: int = 32,
     pooling: str = "cls",
-    kmer: int = 6,
     max_seq_length: int = 100,
-    device: str = "auto",
+    device: Optional[str] = None,
     output_dir: Optional[str] = None,
     job_name: Optional[str] = None
 ) -> dict:
@@ -909,12 +842,11 @@ def submit_dna_embeddings(
     Suitable for thousands of sequences or multiple large files.
 
     Args:
-        input_file: Path to TSV file with DNA sequences
+        input_file: Path to CSV, TSV, or FASTA with DNA sequences
         batch_size: Batch size for processing (default: 32)
         pooling: Pooling strategy (default: "cls")
-        kmer: K-mer size (default: 6)
         max_seq_length: Maximum sequence length (default: 100)
-        device: Device to use (default: "auto")
+        device: Device override; shared config is used when omitted
         output_dir: Directory to save outputs
         job_name: Optional name for the job
 
@@ -923,14 +855,19 @@ def submit_dna_embeddings(
     """
     script_path = str(SCRIPTS_DIR / "extract_dna_embeddings.py")
 
+    args = {
+        "input": input_file,
+        "output": output_dir,
+        "pooling": pooling,
+        "batch_size": batch_size,
+        "max_length": max_seq_length,
+    }
+    if device is not None:
+        args["device"] = device
+
     return job_manager.submit_job(
         script_path=script_path,
-        args={
-            "input": input_file,
-            "output": output_dir,
-            "pooling": "mean" if pooling == "cls" else pooling,
-            "device": device
-        },
+        args=args,
         job_name=job_name or f"dna_embeddings_{Path(input_file).stem}"
     )
 
@@ -940,9 +877,8 @@ def submit_dna_embeddings_v2(
     input_file: str,
     batch_size: int = 32,
     pooling: str = "cls",
-    kmer: int = 6,
     max_seq_length: int = 100,
-    device: str = "auto",
+    device: Optional[str] = None,
     validate_sequences: bool = True,
     output_dir: Optional[str] = None,
     job_name: Optional[str] = None
@@ -954,12 +890,11 @@ def submit_dna_embeddings_v2(
     For large datasets that take >10 minutes to process.
 
     Args:
-        input_file: Path to TSV or FASTA file with DNA sequences
+        input_file: Path to CSV, TSV, or FASTA with DNA sequences
         batch_size: Batch size for processing (default: 32)
         pooling: Pooling strategy (default: "cls")
-        kmer: K-mer size (default: 6)
         max_seq_length: Maximum sequence length (default: 100)
-        device: Device to use (default: "auto")
+        device: Device override; shared config is used when omitted
         validate_sequences: Whether to validate DNA sequences
         output_dir: Directory to save outputs
         job_name: Optional name for the job
@@ -969,14 +904,20 @@ def submit_dna_embeddings_v2(
     """
     script_path = str(SCRIPTS_DIR / "extract_dna_embeddings.py")
 
+    args = {
+        "input": input_file,
+        "output": output_dir,
+        "pooling": pooling,
+        "batch_size": batch_size,
+        "max_length": max_seq_length,
+        "validate_sequences": validate_sequences,
+    }
+    if device is not None:
+        args["device"] = device
+
     return job_manager.submit_job(
         script_path=script_path,
-        args={
-            "input": input_file,
-            "output": output_dir,
-            "pooling": "mean" if pooling == "cls" else pooling,
-            "device": device
-        },
+        args=args,
         job_name=job_name or f"dna_embeddings_v2_{Path(input_file).stem}"
     )
 
@@ -1097,7 +1038,6 @@ def submit_batch_dna_embeddings(
     input_files: List[str],
     batch_size: int = 32,
     pooling: str = "cls",
-    kmer: int = 6,
     output_dir: Optional[str] = None,
     job_name: Optional[str] = None
 ) -> dict:
@@ -1111,7 +1051,6 @@ def submit_batch_dna_embeddings(
         input_files: List of TSV/FASTA files with DNA sequences
         batch_size: Batch size for processing each file
         pooling: Pooling strategy for all files
-        kmer: K-mer size for all files
         output_dir: Directory to save all outputs
         job_name: Optional name for the batch job
 
@@ -1124,7 +1063,6 @@ def submit_batch_dna_embeddings(
             input_file=input_files[0],
             batch_size=batch_size,
             pooling=pooling,
-            kmer=kmer,
             output_dir=output_dir,
             job_name=job_name or f"batch_embeddings_{len(input_files)}_files"
         )

@@ -1,27 +1,10 @@
 {
-  "_description": "Configuration for DNA sequence embedding extraction",
-  "_source": "Extracted from examples/use_case_1_extract_embeddings.py",
-
-  "model": {
-    "name": "zhihan1996/DNABERT-2-117M",
-    "trust_remote_code": true,
-    "device": "auto"
-  },
-
-  "processing": {
-    "pooling": "mean",
-    "max_length": 512,
-    "batch_size": 1
-  },
-
-  "output": {
-    "format": "npy",
-    "include_metadata": true,
-    "save_statistics": true
-  },
-
-  "alternatives": {
-    "pooling_options": ["mean", "max"],
-    "device_options": ["auto", "cuda", "cpu"]
-  }
+  "_description": "DNA sequence embedding extraction",
+  "model_name": "zhihan1996/DNABERT-2-117M",
+  "trust_remote_code": true,
+  "device": "auto",
+  "pooling": "mean",
+  "max_length": 512,
+  "batch_size": 1,
+  "validate_sequences": true
 }

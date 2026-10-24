@@ -31,26 +31,31 @@ import torch
 from transformers import AutoTokenizer, AutoModelForSequenceClassification
 from transformers.models.bert.configuration_bert import BertConfig
 import torch.nn.functional as F
+from lib.config import load_config_file, merge_config, validate_config
+from lib.io import VALID_DNA_CHARACTERS, load_sequence_records
 from lib.model_security import resolve_model_reference, validate_model_directory
 
 # ==============================================================================
 # Configuration (extracted from use case)
 # ==============================================================================
 DEFAULT_CONFIG = {
-    "base_model_name": "zhihan1996/DNABERT-2-117M",
+    "model_name": "zhihan1996/DNABERT-2-117M",
     "default_num_labels": 2,
     "max_length": 512,
     "batch_size": 16,
     "device": "auto",
     "trust_remote_code": True,
+    "validate_sequences": True,
     "include_probabilities": True,
-    "confidence_threshold": 0.5
 }
 
 # ==============================================================================
 # Core Functions (extracted and simplified from use case)
 # ==============================================================================
-def load_prediction_model(model_path: Optional[Union[str, Path]] = None) -> Tuple[Any, Any]:
+def load_prediction_model(
+    model_path: Optional[Union[str, Path]] = None,
+    config: Optional[Dict[str, Any]] = None,
+) -> Tuple[Any, Any]:
     """
     Load model and tokenizer for prediction.
 
@@ -60,6 +65,8 @@ def load_prediction_model(model_path: Optional[Union[str, Path]] = None) -> Tupl
     Returns:
         tuple: (model, tokenizer)
     """
+    runtime_config = {**DEFAULT_CONFIG, **(config or {})}
+
     if model_path:
         try:
             resolved_model_path = validate_model_directory(
@@ -67,9 +74,13 @@ def load_prediction_model(model_path: Optional[Union[str, Path]] = None) -> Tupl
                 require_safetensors=True,
             )
             model = AutoModelForSequenceClassification.from_pretrained(
-                str(resolved_model_path)
+                str(resolved_model_path),
+                trust_remote_code=runtime_config["trust_remote_code"],
             )
-            tokenizer = AutoTokenizer.from_pretrained(str(resolved_model_path))
+            tokenizer = AutoTokenizer.from_pretrained(
+                str(resolved_model_path),
+                trust_remote_code=runtime_config["trust_remote_code"],
+            )
             print(f"Loaded fine-tuned model from {resolved_model_path}")
             return model, tokenizer
         except Exception as e:
@@ -77,65 +88,61 @@ def load_prediction_model(model_path: Optional[Union[str, Path]] = None) -> Tupl
             print("Falling back to base model...")
 
     # Fall back to base model
-    model_name = resolve_model_reference(DEFAULT_CONFIG["base_model_name"])
+    model_name = resolve_model_reference(runtime_config["model_name"])
     print(f"Loading base DNABERT-2 model: {model_name}")
 
     try:
         # Try newer transformers version
-        config = BertConfig.from_pretrained(model_name)
-        config.num_labels = DEFAULT_CONFIG["default_num_labels"]
+        bert_config = BertConfig.from_pretrained(model_name)
+        bert_config.num_labels = runtime_config["default_num_labels"]
         model = AutoModelForSequenceClassification.from_pretrained(
             model_name,
-            trust_remote_code=DEFAULT_CONFIG["trust_remote_code"],
-            config=config
+            trust_remote_code=runtime_config["trust_remote_code"],
+            config=bert_config
         )
     except Exception:
         # Fall back to older version
         model = AutoModelForSequenceClassification.from_pretrained(
             model_name,
-            trust_remote_code=DEFAULT_CONFIG["trust_remote_code"],
-            num_labels=DEFAULT_CONFIG["default_num_labels"]
+            trust_remote_code=runtime_config["trust_remote_code"],
+            num_labels=runtime_config["default_num_labels"]
         )
 
     tokenizer = AutoTokenizer.from_pretrained(
         model_name,
-        trust_remote_code=DEFAULT_CONFIG["trust_remote_code"]
+        trust_remote_code=runtime_config["trust_remote_code"]
     )
 
     return model, tokenizer
 
-def predict_single_sequence(
-    sequence: str,
+def predict_sequence_batch(
+    sequences: List[str],
     model: Any,
     tokenizer: Any,
-    device: str = "auto"
-) -> Dict[str, Any]:
-    """
-    Make prediction for a single DNA sequence.
+    device: str = "auto",
+    max_length: int = 512,
+    validate: bool = True,
+) -> List[Dict[str, Any]]:
+    """Make predictions for a non-empty batch of DNA sequences."""
+    if not sequences:
+        raise ValueError("at least one sequence is required")
+    if validate:
+        for sequence in sequences:
+            if not sequence or set(sequence.upper()) - VALID_DNA_CHARACTERS:
+                raise ValueError("sequence contains invalid DNA characters")
 
-    Args:
-        sequence: DNA sequence string
-        model: Classification model
-        tokenizer: Model tokenizer
-        device: Device to use
-
-    Returns:
-        Dict with prediction, confidence, and probabilities
-    """
-    # Set device
     if device == "auto":
         device = "cuda" if torch.cuda.is_available() else "cpu"
 
     model = model.to(device)
     model.eval()
 
-    # Tokenize sequence
     inputs = tokenizer(
-        sequence,
+        sequences,
         return_tensors='pt',
         truncation=True,
         padding=True,
-        max_length=DEFAULT_CONFIG["max_length"]
+        max_length=max_length
     )
 
     # Move inputs to device
@@ -146,37 +153,43 @@ def predict_single_sequence(
         outputs = model(**inputs)
         logits = outputs.logits
 
-    # Apply softmax to get probabilities
     probabilities = F.softmax(logits, dim=-1)
+    predicted_classes = torch.argmax(probabilities, dim=-1).cpu().tolist()
+    confidence_values = torch.max(probabilities, dim=-1).values.cpu().tolist()
+    all_probabilities = probabilities.cpu().numpy()
 
-    # Get prediction and confidence
-    predicted_class = torch.argmax(logits, dim=-1).item()
-    confidence = torch.max(probabilities).item()
-    all_probs = probabilities.cpu().numpy().flatten()
+    return [
+        {
+            "prediction": predicted_classes[index],
+            "confidence": confidence_values[index],
+            "probabilities": all_probabilities[index].tolist(),
+            "sequence_length": len(sequence),
+        }
+        for index, sequence in enumerate(sequences)
+    ]
 
-    return {
-        "prediction": predicted_class,
-        "confidence": confidence,
-        "probabilities": all_probs.tolist(),
-        "sequence_length": len(sequence)
-    }
+
+def predict_single_sequence(
+    sequence: str,
+    model: Any,
+    tokenizer: Any,
+    device: str = "auto",
+    max_length: int = 512,
+    validate: bool = True,
+) -> Dict[str, Any]:
+    """Make a prediction for one DNA sequence."""
+    return predict_sequence_batch(
+        [sequence],
+        model,
+        tokenizer,
+        device=device,
+        max_length=max_length,
+        validate=validate,
+    )[0]
 
 def load_sequences_from_csv(file_path: Path) -> Tuple[List[str], Optional[List[int]]]:
-    """Load sequences and labels from CSV file."""
-    sequences = []
-    labels = []
-
-    with open(file_path, 'r') as f:
-        reader = csv.DictReader(f)
-        for row in reader:
-            sequence = row['sequence']
-            label = int(row['label']) if 'label' in row else None
-
-            sequences.append(sequence)
-            if label is not None:
-                labels.append(label)
-
-    return sequences, labels if labels else None
+    """Backward-compatible sequence loader."""
+    return load_sequence_records(file_path)
 
 def save_predictions(
     predictions: List[Dict],
@@ -200,7 +213,7 @@ def save_predictions(
                 'sequence': seq[:100] + "..." if len(seq) > 100 else seq,
                 'prediction': pred['prediction'],
                 'confidence': f"{pred['confidence']:.4f}",
-                'probabilities': str(pred['probabilities'])
+                'probabilities': str(pred.get('probabilities', ''))
             }
 
             if labels is not None:
@@ -257,32 +270,57 @@ def run_predict_dna_sequences(
         >>> print(result['accuracy'])
     """
     # Setup configuration
-    config = {**DEFAULT_CONFIG, **(config or {}), **kwargs}
+    provided_config = config or {}
+    config = load_config_file(None, defaults=DEFAULT_CONFIG)
+    config = merge_config(config, provided_config)
+    config = merge_config(config, kwargs)
+    validate_config(config)
 
     # Validate inputs
+    if input_file and sequence:
+        raise ValueError("Provide either input_file or sequence, not both")
     if not input_file and not sequence:
-        raise ValueError("Must provide either input_file or sequence argument")
+        raise ValueError("Provide either input_file or sequence")
 
     if input_file:
         input_file = Path(input_file)
         if not input_file.exists():
             raise FileNotFoundError(f"Input file not found: {input_file}")
+        sequences, labels = load_sequence_records(
+            input_file,
+            validate=bool(config.get("validate_sequences", True)),
+        )
+    else:
+        sequences = [sequence]
+        labels = None
+
+    if config.get("validate_sequences", True) and sequence:
+        if not sequence or set(sequence.upper()) - VALID_DNA_CHARACTERS:
+            raise ValueError("sequence contains invalid DNA characters")
+
+    batch_size = int(config.get("batch_size", 16))
+    if batch_size < 1:
+        raise ValueError("batch_size must be >= 1")
 
     # Load model
     print("Loading model and tokenizer...")
-    model, tokenizer = load_prediction_model(model_path)
+    model, tokenizer = load_prediction_model(model_path, config=config)
     print("Model loaded successfully!")
 
     # Process sequences
-    sequences = []
-    labels = None
     predictions = []
 
     if sequence:
         # Single sequence prediction
         print(f"Making prediction for sequence: {sequence[:50]}...")
-        sequences.append(sequence)
-        pred = predict_single_sequence(sequence, model, tokenizer, config.get("device", "auto"))
+        pred = predict_single_sequence(
+            sequence,
+            model,
+            tokenizer,
+            config.get("device", "auto"),
+            max_length=config["max_length"],
+            validate=config.get("validate_sequences", True),
+        )
         predictions.append(pred)
 
         print(f"Prediction: Class {pred['prediction']} (confidence: {pred['confidence']:.4f})")
@@ -292,19 +330,27 @@ def run_predict_dna_sequences(
     else:
         # File prediction
         print(f"Loading sequences from: {input_file}")
-        file_sequences, file_labels = load_sequences_from_csv(input_file)
-        sequences = file_sequences
-        labels = file_labels
-
         print(f"Making predictions for {len(sequences)} sequences...")
 
-        # Process sequences
-        for i, seq in enumerate(sequences):
-            pred = predict_single_sequence(seq, model, tokenizer, config.get("device", "auto"))
-            predictions.append(pred)
+        for start in range(0, len(sequences), batch_size):
+            batch = sequences[start : start + batch_size]
+            predictions.extend(
+                predict_sequence_batch(
+                    batch,
+                    model,
+                    tokenizer,
+                    config.get("device", "auto"),
+                    max_length=config["max_length"],
+                    validate=config.get("validate_sequences", True),
+                )
+            )
+            processed = start + len(batch)
+            if processed % 10 == 0 or processed == len(sequences):
+                print(f"Processed {processed}/{len(sequences)} sequences")
 
-            if (i + 1) % 10 == 0 or i == len(sequences) - 1:
-                print(f"Processed {i + 1}/{len(sequences)} sequences")
+    if not config.get("include_probabilities", True):
+        for prediction in predictions:
+            prediction.pop("probabilities", None)
 
     # Calculate accuracy if labels are available
     accuracy = None
@@ -385,7 +431,7 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parser.add_argument('--input', '-i',
-                       help='Input CSV file with sequence column')
+                       help='Input CSV, TSV, or FASTA file with DNA sequences')
     parser.add_argument('--sequence', '-s',
                        help='Single DNA sequence to predict')
     parser.add_argument('--model_path', '-m',
@@ -394,20 +440,31 @@ def main():
                        help='Output CSV file for predictions')
     parser.add_argument('--device',
                        choices=['auto', 'cuda', 'cpu'],
-                       default='auto',
+                       default=None,
                        help='Device to use for computation')
-    parser.add_argument('--max_length', type=int, default=512,
+    parser.add_argument('--max_length', type=int, default=None,
                        help='Maximum sequence length for tokenization')
+    parser.add_argument('--batch_size', type=int, default=None,
+                       help='Number of sequences per inference batch')
+    parser.add_argument('--validate_sequences', action=argparse.BooleanOptionalAction,
+                       default=None,
+                       help='Validate DNA alphabet before model loading')
     parser.add_argument('--config', '-c',
                        help='Config file (JSON)')
 
     args = parser.parse_args()
 
-    # Load config if provided
-    config = None
-    if args.config:
-        with open(args.config) as f:
-            config = json.load(f)
+    config = load_config_file(args.config, defaults=DEFAULT_CONFIG)
+    overrides = {
+        key: value
+        for key, value in {
+            "device": args.device,
+            "max_length": args.max_length,
+            "batch_size": args.batch_size,
+            "validate_sequences": args.validate_sequences,
+        }.items()
+        if value is not None
+    }
 
     # Run prediction
     try:
@@ -417,8 +474,7 @@ def main():
             model_path=args.model_path,
             output_file=args.output,
             config=config,
-            device=args.device,
-            max_length=args.max_length
+            **overrides,
         )
 
         print(f"✅ Success: {result.get('output_file', 'Completed')}")

@@ -23,7 +23,7 @@ This MCP server provides comprehensive tools for DNA sequence analysis using the
 - **Similarity Analysis**: Compute sequence similarity with clustering and visualization
 - **Sequence Prediction**: Make predictions using trained DNABERT-2 models
 - **Batch Processing**: Handle large-scale datasets with background job management
-- **Mock Implementation**: Fallback system for testing and development
+- **Deterministic Mock Utility**: Explicit contract-testing path; production tools fail closed
 
 ### Directory Structure
 ```
@@ -36,7 +36,7 @@ This MCP server provides comprehensive tools for DNA sequence analysis using the
 │   └── jobs/               # Job management system
 ├── scripts/
 │   ├── extract_dna_embeddings.py      # DNA embeddings extraction
-│   ├── extract_dna_embeddings_mock.py # Mock fallback implementation
+│   ├── extract_dna_embeddings_mock.py # Explicit mock contract utility
 │   ├── analyze_sequence_similarity.py # Sequence similarity analysis
 │   ├── predict_dna_sequences.py       # DNA sequence prediction
 │   ├── classify_dna_sequences.py      # Model fine-tuning
@@ -131,11 +131,14 @@ python scripts/extract_dna_embeddings.py \
 ```
 
 **Parameters:**
-- `--input, -i`: Path to CSV file with 'sequence' column (required for batch)
+- `--input, -i`: Path to CSV, TSV, or FASTA with DNA sequences (required for batch)
 - `--sequence, -s`: Single DNA sequence string (required for single)
-- `--output, -o`: Output file path for embeddings (default: prints to stdout)
+- `--output, -o`: Output `.npy` path (optional)
 - `--config, -c`: Configuration file (optional)
-- `--pooling`: Pooling strategy - "cls", "mean", "max" (default: "cls")
+- `--pooling`: Pooling strategy - "cls", "mean", "max" (default: "mean")
+- `--batch_size`: Number of sequences per inference batch
+- `--max_length`: Maximum tokenized sequence length
+- `--validate_sequences`: Validate the DNA alphabet before loading the model
 - `--device`: Device to use - "auto", "cuda", "cpu" (default: "auto")
 
 #### Sequence Similarity Analysis
@@ -157,7 +160,7 @@ python scripts/analyze_sequence_similarity.py \
 ```
 
 **Parameters:**
-- `--input, -i`: CSV file with 'sequence' column (optional)
+- `--input, -i`: CSV, TSV, or FASTA with DNA sequences (optional)
 - `--seq1, --seq2`: Two sequences for pairwise comparison (optional)
 - `--metric`: Similarity metric - "cosine", "euclidean" (default: "cosine")
 - `--clusters`: Number of K-means clusters (default: 2)
@@ -178,6 +181,9 @@ python scripts/predict_dna_sequences.py \
   --model_path results/trained_model \
   --output results/predictions.csv
 ```
+
+`--max_length` controls tokenization length and `--batch_size` controls how
+many sequences are scored per forward pass.
 
 #### DNA Sequence Classification (Model Training)
 
@@ -333,24 +339,23 @@ The MCP server provides **26 tools** across multiple categories:
 
 ### Synchronous Tools (Fast Operations < 10 min)
 
-| Tool | Description | Est. Runtime | Mock Available |
+| Tool | Description | Est. Runtime | Mock |
 |------|-------------|--------------|----------------|
-| `extract_dna_embeddings` | Extract DNA embeddings (basic) | 30s - 5min | ✅ Yes |
-| `extract_dna_embeddings_v2` | Extract embeddings (enhanced) | 30s - 5min | ✅ Yes |
-| `analyze_sequence_similarity` | Sequence similarity analysis | 2-10min | ✅ Yes |
-| `predict_dna_sequences` | DNA sequence prediction | 30s - 5min | ✅ Yes |
-| `classify_dna_sequences` | Model training (redirects to submit) | >10min | Redirects |
+| `extract_dna_embeddings` | Extract DNA embeddings (basic) | 30s - 5min | Utility only |
+| `extract_dna_embeddings_v2` | Extract embeddings (enhanced) | 30s - 5min | Utility only |
+| `analyze_sequence_similarity` | Sequence similarity analysis | 2-10min | No |
+| `predict_dna_sequences` | DNA sequence prediction | 30s - 5min | No |
+| `classify_dna_sequences` | Model training (redirects to submit) | >10min | No |
 
 #### extract_dna_embeddings
 
 Extract 768-dimensional embeddings from DNA sequences using DNABERT-2.
 
 **Parameters:**
-- `input_file` (str, required): Path to TSV file with 'sequence' column
-- `output_file` (str, optional): Output directory to save results
+- `input_file` (str, required): Path to CSV, TSV, or FASTA with DNA sequences
+- `output_file` (str, optional): `.npy` output path for embeddings
 - `batch_size` (int, default=32): Batch size for processing
 - `pooling` (str, default="cls"): Pooling strategy ("cls", "mean", "max")
-- `kmer` (int, default=6): K-mer size for DNABERT (3, 4, 5, or 6)
 - `max_seq_length` (int, default=100): Maximum sequence length
 - `device` (str, default="auto"): Device ("auto", "cuda", "cpu")
 
@@ -364,7 +369,7 @@ Use extract_dna_embeddings with input_file "@examples/data/dev.csv" and pooling 
 Analyze similarity between DNA sequences with clustering and visualization options.
 
 **Parameters:**
-- `input_file` (str, optional): CSV file with 'sequence' column
+- `input_file` (str, optional): CSV, TSV, or FASTA with DNA sequences
 - `seq1, seq2` (str, optional): Two sequences for pairwise comparison
 - `metric` (str, default="cosine"): Similarity metric ("cosine", "euclidean")
 - `clusters` (int, default=2): Number of K-means clusters
@@ -429,19 +434,19 @@ Submit DNA classification training for dataset in "@examples/data" with epochs 5
 mamba activate ./env
 python scripts/extract_dna_embeddings.py \
   --input examples/data/dev.csv \
-  --output results/embeddings/ \
+  --output results/embeddings.npy \
   --pooling mean
 ```
 
 **Using MCP (in Claude Code):**
 ```
-Use extract_dna_embeddings to process @examples/data/dev.csv with pooling "mean" and save results to results/embeddings/
+Use extract_dna_embeddings to process @examples/data/dev.csv with pooling "mean" and save results to results/embeddings.npy
 ```
 
 **Expected Output:**
 - Embeddings shape: (15, 768) for 15 sequences in dev.csv
 - Saved as .npy file with metadata
-- Processing time: ~30 seconds with mock implementation
+- Processing time depends on device and sequence count
 
 ### Example 2: Sequence Classification Training
 
@@ -547,31 +552,27 @@ The `configs/` directory contains configuration templates:
 
 | Config | Description | Parameters |
 |--------|-------------|------------|
-| `default_config.json` | Base configuration for all scripts | Model settings, processing defaults |
+| `default_config.json` | Shared runtime configuration | Model, trust policy, device |
 | `extract_dna_embeddings_config.json` | Embedding extraction settings | Pooling, batch size, device |
 | `classify_dna_sequences_config.json` | Training and LoRA configuration | Epochs, learning rate, LoRA settings |
 | `analyze_sequence_similarity_config.json` | Similarity metrics and clustering | Metrics, clustering options |
-| `predict_dna_sequences_config.json` | Prediction and evaluation settings | Model paths, output formats |
+| `predict_dna_sequences_config.json` | Prediction and evaluation settings | Base model, labels, max length, batch size |
 
 ### Configuration Example
 
 ```json
 {
-  "model": {
-    "name": "zhihan1996/DNABERT-2-117M",
-    "device": "auto"
-  },
-  "processing": {
-    "max_length": 512,
-    "batch_size": 16,
-    "pooling": "mean"
-  },
-  "output": {
-    "base_dir": "./results",
-    "overwrite": false
-  }
+  "model_name": "zhihan1996/DNABERT-2-117M",
+  "device": "auto",
+  "max_length": 512,
+  "batch_size": 16,
+  "pooling": "mean"
 }
 ```
+
+Configuration is flat JSON. Precedence is script-specific defaults, then
+`configs/default_config.json`, then an explicit `--config` file, then CLI
+flags.
 
 ---
 

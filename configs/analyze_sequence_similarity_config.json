@@ -1,46 +1,11 @@
 {
-  "_description": "Configuration for DNA sequence similarity analysis",
-  "_source": "Extracted from examples/use_case_3_sequence_similarity.py",
-
-  "model": {
-    "name": "zhihan1996/DNABERT-2-117M",
-    "trust_remote_code": true,
-    "device": "auto",
-    "pooling": "mean"
-  },
-
-  "similarity": {
-    "metric": "cosine",
-    "threshold": 0.8,
-    "top_pairs": 5
-  },
-
-  "clustering": {
-    "enabled": false,
-    "n_clusters": 2,
-    "algorithm": "kmeans",
-    "random_state": 42
-  },
-
-  "visualization": {
-    "enabled": false,
-    "method": "pca",
-    "components": 2,
-    "figure_size": [12, 5],
-    "dpi": 300
-  },
-
-  "output": {
-    "save_matrix": true,
-    "save_clustering": true,
-    "save_visualization": true,
-    "matrix_format": "npy",
-    "clustering_format": "csv"
-  },
-
-  "alternatives": {
-    "metrics": ["cosine", "euclidean"],
-    "pooling_options": ["mean", "max"],
-    "clustering_algorithms": ["kmeans"]
-  }
+  "_description": "DNA sequence similarity analysis",
+  "model_name": "zhihan1996/DNABERT-2-117M",
+  "trust_remote_code": true,
+  "device": "auto",
+  "pooling": "mean",
+  "max_length": 512,
+  "metric": "cosine",
+  "clusters": 2,
+  "visualize": false
 }

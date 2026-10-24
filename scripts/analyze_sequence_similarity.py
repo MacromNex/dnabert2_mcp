@@ -32,6 +32,8 @@ from transformers.models.bert.configuration_bert import BertConfig
 from sklearn.metrics.pairwise import cosine_similarity, euclidean_distances
 from sklearn.cluster import KMeans
 from sklearn.decomposition import PCA
+from lib.config import load_config_file, merge_config, validate_config
+from lib.io import VALID_DNA_CHARACTERS, load_sequence_records
 from lib.model_security import resolve_model_reference
 
 # Optional visualization packages
@@ -51,15 +53,20 @@ DEFAULT_CONFIG = {
     "metric": "cosine",
     "clusters": 2,
     "visualize": False,
+    "max_length": 512,
+    "validate_sequences": True,
     "device": "auto",
     "trust_remote_code": True,
-    "similarity_threshold": 0.8
 }
 
 # ==============================================================================
 # Core Functions (extracted and simplified from use case)
 # ==============================================================================
-def load_dnabert_model(model_name: str = None, device: str = "auto") -> Tuple[Any, Any]:
+def load_dnabert_model(
+    model_name: str = None,
+    device: str = "auto",
+    trust_remote_code: bool = True,
+) -> Tuple[Any, Any]:
     """Load DNABERT-2 model and tokenizer."""
     if model_name is None:
         model_name = DEFAULT_CONFIG["model_name"]
@@ -70,22 +77,22 @@ def load_dnabert_model(model_name: str = None, device: str = "auto") -> Tuple[An
         config = BertConfig.from_pretrained(model_name)
         model = AutoModel.from_pretrained(
             model_name,
-            trust_remote_code=DEFAULT_CONFIG["trust_remote_code"],
+            trust_remote_code=trust_remote_code,
             config=config
         )
         tokenizer = AutoTokenizer.from_pretrained(
             model_name,
-            trust_remote_code=DEFAULT_CONFIG["trust_remote_code"]
+            trust_remote_code=trust_remote_code
         )
     except Exception:
         # Fall back to older version
         model = AutoModel.from_pretrained(
             model_name,
-            trust_remote_code=DEFAULT_CONFIG["trust_remote_code"]
+            trust_remote_code=trust_remote_code
         )
         tokenizer = AutoTokenizer.from_pretrained(
             model_name,
-            trust_remote_code=DEFAULT_CONFIG["trust_remote_code"]
+            trust_remote_code=trust_remote_code
         )
 
     # Set device
@@ -95,41 +102,84 @@ def load_dnabert_model(model_name: str = None, device: str = "auto") -> Tuple[An
 
     return model, tokenizer
 
-def extract_embedding(sequence: str, model: Any, tokenizer: Any, pooling: str = "mean") -> np.ndarray:
+def extract_embedding(
+    sequence: str,
+    model: Any,
+    tokenizer: Any,
+    pooling: str = "mean",
+    max_length: int = 512,
+    validate: bool = True,
+) -> np.ndarray:
     """Extract embedding from a single DNA sequence."""
-    inputs = tokenizer(sequence, return_tensors='pt')["input_ids"]
+    if validate and (
+        not sequence or set(sequence.upper()) - VALID_DNA_CHARACTERS
+    ):
+        raise ValueError("sequence contains invalid DNA characters")
+    inputs = tokenizer(
+        sequence,
+        return_tensors="pt",
+        truncation=True,
+        max_length=max_length,
+    )
+    if "attention_mask" not in inputs:
+        inputs["attention_mask"] = torch.ones_like(inputs["input_ids"])
 
-    # Move to same device as model
     device = next(model.parameters()).device
-    inputs = inputs.to(device)
+    inputs = {key: value.to(device) for key, value in inputs.items()}
 
     with torch.no_grad():
-        hidden_states = model(inputs)[0]  # [1, sequence_length, 768]
+        hidden_states = model(**inputs)[0]
 
-    if pooling == 'mean':
-        embedding = torch.mean(hidden_states[0], dim=0)
-    elif pooling == 'max':
-        embedding = torch.max(hidden_states[0], dim=0)[0]
+    mask = inputs["attention_mask"][0].bool()
+    token_states = hidden_states[0]
+    if pooling == "cls":
+        embedding = token_states[0]
+    elif pooling == "mean":
+        embedding = token_states[mask].mean(dim=0)
+    elif pooling == "max":
+        embedding = token_states[mask].max(dim=0).values
     else:
         raise ValueError(f"Unsupported pooling strategy: {pooling}")
 
     return embedding.cpu().numpy()
 
-def extract_embeddings_from_csv(file_path: Path, model: Any, tokenizer: Any, pooling: str = "mean") -> Tuple[List[str], np.ndarray]:
-    """Extract embeddings from sequences in CSV file."""
-    sequences = []
+def extract_embeddings_from_sequences(
+    sequences: List[str],
+    model: Any,
+    tokenizer: Any,
+    pooling: str = "mean",
+    max_length: int = 512,
+    validate: bool = True,
+) -> np.ndarray:
+    """Extract embeddings from an already validated sequence list."""
     embeddings = []
+    for sequence in sequences:
+        embeddings.append(
+            extract_embedding(
+                sequence,
+                model,
+                tokenizer,
+                pooling,
+                max_length=max_length,
+                validate=validate,
+            )
+        )
+        print(f"Processed sequence of length {len(sequence)}")
+    return np.asarray(embeddings)
 
-    with open(file_path, 'r') as f:
-        reader = csv.DictReader(f)
-        for row in reader:
-            sequence = row['sequence']
-            embedding = extract_embedding(sequence, model, tokenizer, pooling)
-            sequences.append(sequence)
-            embeddings.append(embedding)
-            print(f"Processed sequence of length {len(sequence)}")
 
-    return sequences, np.array(embeddings)
+def extract_embeddings_from_csv(
+    file_path: Path,
+    model: Any,
+    tokenizer: Any,
+    pooling: str = "mean",
+    max_length: int = 512,
+) -> Tuple[List[str], np.ndarray]:
+    """Backward-compatible CSV/TSV/FASTA wrapper."""
+    sequences, _ = load_sequence_records(file_path, validate=True)
+    return sequences, extract_embeddings_from_sequences(
+        sequences, model, tokenizer, pooling, max_length
+    )
 
 def compute_similarity_matrix(embeddings: np.ndarray, metric: str = "cosine") -> np.ndarray:
     """Compute pairwise similarity matrix."""
@@ -138,9 +188,7 @@ def compute_similarity_matrix(embeddings: np.ndarray, metric: str = "cosine") ->
     elif metric == "euclidean":
         # Convert distances to similarities (higher = more similar)
         distances = euclidean_distances(embeddings)
-        # Normalize to [0, 1] where 1 is most similar
-        max_dist = np.max(distances)
-        return 1 - (distances / max_dist) if max_dist > 0 else distances
+        return 1.0 / (1.0 + distances)
     else:
         raise ValueError(f"Unsupported metric: {metric}")
 
@@ -163,7 +211,7 @@ def find_most_similar_pairs(similarity_matrix: np.ndarray, sequences: List[str],
                 "seq2_idx": j,
                 "seq1": sequences[i][:50] + "..." if len(sequences[i]) > 50 else sequences[i],
                 "seq2": sequences[j][:50] + "..." if len(sequences[j]) > 50 else sequences[j],
-                "similarity": similarity_matrix[i, j]
+                "similarity": float(similarity_matrix[i, j])
             })
 
     # Sort by similarity (descending)
@@ -276,16 +324,35 @@ def run_analyze_sequence_similarity(
         ... )
     """
     # Setup configuration
-    config = {**DEFAULT_CONFIG, **(config or {}), **kwargs}
+    provided_config = config or {}
+    config = load_config_file(None, defaults=DEFAULT_CONFIG)
+    config = merge_config(config, provided_config)
+    config = merge_config(config, kwargs)
+    validate_config(config)
 
     # Validate inputs
+    if input_file and (seq1 or seq2):
+        raise ValueError(
+            "Provide either input_file or seq1 and seq2, not both"
+        )
     if not input_file and not (seq1 and seq2):
-        raise ValueError("Must provide either input_file or both seq1 and seq2")
+        raise ValueError("Provide either input_file or seq1 and seq2")
 
     if input_file:
         input_file = Path(input_file)
         if not input_file.exists():
             raise FileNotFoundError(f"Input file not found: {input_file}")
+        sequences, _ = load_sequence_records(
+            input_file,
+            validate=bool(config.get("validate_sequences", True)),
+        )
+    else:
+        sequences = [seq1, seq2]
+
+    if config.get("validate_sequences", True):
+        for sequence in sequences:
+            if not sequence or set(sequence.upper()) - VALID_DNA_CHARACTERS:
+                raise ValueError("sequence contains invalid DNA characters")
 
     # Setup output directory
     if output_dir:
@@ -296,7 +363,8 @@ def run_analyze_sequence_similarity(
     print("Loading DNABERT-2 model...")
     model, tokenizer = load_dnabert_model(
         model_name=config.get("model_name"),
-        device=config.get("device", "auto")
+        device=config.get("device", "auto"),
+        trust_remote_code=config.get("trust_remote_code", True),
     )
     print("Model loaded successfully!")
 
@@ -304,7 +372,9 @@ def run_analyze_sequence_similarity(
         "metadata": {
             "config": config,
             "input_file": str(input_file) if input_file else None,
-            "pairwise_mode": bool(seq1 and seq2)
+            "pairwise_mode": bool(seq1 and seq2),
+            "backend": "transformers",
+            "model_name": config.get("model_name"),
         },
         "output_files": {}
     }
@@ -312,8 +382,22 @@ def run_analyze_sequence_similarity(
     if seq1 and seq2:
         # Pairwise comparison mode
         print(f"Computing similarity between two sequences...")
-        embedding1 = extract_embedding(seq1, model, tokenizer, config["pooling"])
-        embedding2 = extract_embedding(seq2, model, tokenizer, config["pooling"])
+        embedding1 = extract_embedding(
+            seq1,
+            model,
+            tokenizer,
+            config["pooling"],
+            max_length=config["max_length"],
+            validate=config.get("validate_sequences", True),
+        )
+        embedding2 = extract_embedding(
+            seq2,
+            model,
+            tokenizer,
+            config["pooling"],
+            max_length=config["max_length"],
+            validate=config.get("validate_sequences", True),
+        )
 
         embeddings = np.array([embedding1, embedding2])
         similarity_matrix = compute_similarity_matrix(embeddings, config["metric"])
@@ -322,7 +406,7 @@ def run_analyze_sequence_similarity(
         print(f"Similarity ({config['metric']}): {pairwise_similarity:.4f}")
 
         result.update({
-            "pairwise_similarity": pairwise_similarity,
+            "pairwise_similarity": float(pairwise_similarity),
             "seq1": seq1[:100] + "..." if len(seq1) > 100 else seq1,
             "seq2": seq2[:100] + "..." if len(seq2) > 100 else seq2,
             "metric": config["metric"]
@@ -331,7 +415,14 @@ def run_analyze_sequence_similarity(
     else:
         # File analysis mode
         print(f"Processing file: {input_file}")
-        sequences, embeddings = extract_embeddings_from_csv(input_file, model, tokenizer, config["pooling"])
+        embeddings = extract_embeddings_from_sequences(
+            sequences,
+            model,
+            tokenizer,
+            config["pooling"],
+            max_length=config["max_length"],
+            validate=config.get("validate_sequences", True),
+        )
 
         print(f"Extracted embeddings for {len(sequences)} sequences")
         print(f"Embeddings shape: {embeddings.shape}")
@@ -362,7 +453,7 @@ def run_analyze_sequence_similarity(
         if config.get("clusters", 0) > 1:
             print(f"Performing K-means clustering with {config['clusters']} clusters...")
             cluster_labels, kmeans_model = perform_clustering(embeddings, config["clusters"])
-            result["cluster_labels"] = cluster_labels
+            result["cluster_labels"] = cluster_labels.tolist()
 
             # Print cluster statistics
             unique, counts = np.unique(cluster_labels, return_counts=True)
@@ -409,7 +500,7 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parser.add_argument('--input', '-i',
-                       help='Input CSV file with sequence column')
+                       help='Input CSV, TSV, or FASTA file with DNA sequences')
     parser.add_argument('--seq1',
                        help='First sequence for pairwise comparison')
     parser.add_argument('--seq2',
@@ -418,16 +509,23 @@ def main():
                        help='Output directory for results')
     parser.add_argument('--metric',
                        choices=['cosine', 'euclidean'],
-                       default='cosine',
+                       default=None,
                        help='Similarity metric to use')
     parser.add_argument('--pooling',
-                       choices=['mean', 'max'],
-                       default='mean',
+                       choices=['cls', 'mean', 'max'],
+                       default=None,
                        help='Pooling strategy for embedding extraction')
     parser.add_argument('--clusters', type=int,
                        help='Number of clusters for K-means (optional)')
-    parser.add_argument('--visualize', action='store_true',
+    parser.add_argument('--visualize', action=argparse.BooleanOptionalAction,
+                       default=None,
                        help='Create PCA visualization')
+    parser.add_argument('--device',
+                       choices=['auto', 'cuda', 'cpu'],
+                       default=None,
+                       help='Device to use for computation')
+    parser.add_argument('--max_length', type=int, default=None,
+                       help='Maximum tokenized sequence length')
     parser.add_argument('--all_metrics', action='store_true',
                        help='Compute all available metrics')
     parser.add_argument('--config', '-c',
@@ -435,16 +533,27 @@ def main():
 
     args = parser.parse_args()
 
-    # Load config if provided
-    config = None
-    if args.config:
-        with open(args.config) as f:
-            config = json.load(f)
+    config = load_config_file(args.config, defaults=DEFAULT_CONFIG)
 
     # Handle all_metrics option
-    metrics = [args.metric]
+    metrics = [args.metric or config["metric"]]
     if args.all_metrics:
         metrics = ['cosine', 'euclidean']
+    visualize = (
+        args.visualize
+        if args.visualize is not None
+        else bool(config.get("visualize", False))
+    )
+    overrides = {
+        key: value
+        for key, value in {
+            "pooling": args.pooling,
+            "clusters": args.clusters,
+            "device": args.device,
+            "max_length": args.max_length,
+        }.items()
+        if value is not None
+    }
 
     # Run analysis
     try:
@@ -461,9 +570,8 @@ def main():
                 output_dir=args.output,
                 config=config,
                 metric=metric,
-                pooling=args.pooling,
-                clusters=args.clusters,
-                visualize=args.visualize and metric == metrics[0]  # Only visualize once
+                visualize=visualize and metric == metrics[0],
+                **overrides,
             )
 
             all_results[metric] = result

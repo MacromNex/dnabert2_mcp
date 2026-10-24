@@ -87,7 +87,10 @@ def test_sync_embedding_does_not_write_diagnostics_to_stdout(
         print("NOISY MODEL DIAGNOSTIC")
         return {
             "embeddings": np.zeros((1, 768), dtype=np.float32),
-            "metadata": {"num_sequences": 1},
+            "metadata": {
+                "num_sequences": 1,
+                "config": {"pooling": "mean", "device": "cpu"},
+            },
             "output_file": None,
         }
 
