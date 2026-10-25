@@ -710,3 +710,111 @@ def test_observer_reconciles_job_after_owner_process_dies(tmp_path):
             force_kill(supervisor_pid)
         if worker_pid:
             force_kill(worker_pid)
+
+
+def test_pid1_owner_with_matching_start_remains_running(monkeypatch, tmp_path):
+    import src.jobs.manager as manager_module
+    from src.jobs.manager import JobManager
+
+    manager = JobManager(jobs_dir=tmp_path / "jobs")
+    job_id = "deadbeef"
+    job_dir = manager.jobs_dir / job_id
+    job_dir.mkdir()
+    (job_dir / "metadata.json").write_text(
+        json.dumps(
+            {
+                "job_id": job_id,
+                "job_name": "pid1-owner",
+                "status": "running",
+                "owner_pid": 1,
+                "owner_start_time_ticks": 12345,
+            }
+        )
+    )
+    real_read_process_stat = manager._read_process_stat
+    signals_sent = []
+
+    def fake_read_process_stat(pid):
+        if pid == 1:
+            return {
+                "state": "S",
+                "ppid": 0,
+                "pgrp": 1,
+                "session": 1,
+                "start_time_ticks": 12345,
+            }
+        return real_read_process_stat(pid)
+
+    monkeypatch.setattr(manager, "_read_process_stat", fake_read_process_stat)
+    monkeypatch.setattr(
+        manager_module.os,
+        "kill",
+        lambda target, sig: signals_sent.append((target, sig)),
+    )
+
+    status = manager.get_job_status(job_id)
+
+    assert status["status"] == "running"
+    assert signals_sent == []
+
+
+def test_reconciliation_lock_serializes_separate_processes(tmp_path):
+    from src.jobs.manager import JobManager
+
+    jobs_dir = tmp_path / "jobs"
+    job_id = "deadbeef"
+    job_dir = jobs_dir / job_id
+    job_dir.mkdir(parents=True)
+    (job_dir / "metadata.json").write_text(
+        json.dumps({"job_id": job_id, "status": "failed"})
+    )
+    events_file = tmp_path / "lock-events.txt"
+    probe = textwrap.dedent(
+        f"""
+        import sys
+        import time
+        from pathlib import Path
+
+        sys.path.insert(0, {str(Path(__file__).resolve().parents[1])!r})
+        from src.jobs.manager import JobManager
+
+        label = sys.argv[1]
+        events = Path({str(events_file)!r})
+        manager = JobManager(jobs_dir=Path({str(jobs_dir)!r}))
+        with manager._reconciliation_lock("deadbeef"):
+            with events.open("a") as handle:
+                handle.write(f"start-{{label}}\\n")
+            time.sleep(0.6)
+            with events.open("a") as handle:
+                handle.write(f"end-{{label}}\\n")
+        """
+    ).lstrip()
+    repo_root = Path(__file__).resolve().parents[1]
+    first = subprocess.Popen(
+        [sys.executable, "-c", probe, "1"],
+        cwd=repo_root,
+    )
+    second = None
+
+    try:
+        wait_until(
+            lambda: events_file.is_file()
+            and "start-1" in events_file.read_text(),
+            message="first process did not acquire reconciliation lock",
+        )
+        second = subprocess.Popen(
+            [sys.executable, "-c", probe, "2"],
+            cwd=repo_root,
+        )
+        first.wait(timeout=8)
+        second.wait(timeout=8)
+
+        events = events_file.read_text().splitlines()
+        assert first.returncode == 0
+        assert second.returncode == 0
+        assert events == ["start-1", "end-1", "start-2", "end-2"]
+    finally:
+        for process in (first, second):
+            if process is not None and process.poll() is None:
+                process.kill()
+                process.wait(timeout=5)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import atexit
+import fcntl
 import json
 import os
 import re
@@ -14,6 +15,7 @@ import threading
 import time
 import uuid
 from collections import deque
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -70,6 +72,7 @@ CANCEL_GRACE_SECONDS = 3.0
 LOG_TAIL_MAX = 1000
 DEFAULT_STORAGE_ROOT = Path("/data1024")
 SUPERVISOR_PATH = Path(__file__).with_name("supervisor.py")
+RECONCILE_LOCK_NAME = ".reconcile.lock"
 
 
 class JobManager:
@@ -701,7 +704,7 @@ class JobManager:
         owner_start = metadata.get("owner_start_time_ticks")
         if (
             not isinstance(owner_pid, int)
-            or owner_pid <= 1
+            or owner_pid <= 0
             or not isinstance(owner_start, int)
             or owner_start <= 0
         ):
@@ -712,6 +715,31 @@ class JobManager:
             and process_stat["state"] not in {"Z", "X"}
             and process_stat["start_time_ticks"] == owner_start
         )
+
+    @contextmanager
+    def _reconciliation_lock(self, job_id: str):
+        directory_fd = self._open_job_dir_fd(job_id)
+        lock_fd = -1
+        try:
+            lock_fd = os.open(
+                RECONCILE_LOCK_NAME,
+                os.O_RDWR
+                | os.O_CREAT
+                | getattr(os, "O_NOFOLLOW", 0),
+                0o600,
+                dir_fd=directory_fd,
+            )
+            if not stat.S_ISREG(os.fstat(lock_fd).st_mode):
+                raise ValueError("invalid reconciliation lock file")
+            fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            if lock_fd >= 0:
+                try:
+                    fcntl.flock(lock_fd, fcntl.LOCK_UN)
+                finally:
+                    os.close(lock_fd)
+            os.close(directory_fd)
 
     def _marker_processes(self, job_id: str, job_token: str) -> set[int]:
         processes = set()
@@ -769,39 +797,42 @@ class JobManager:
     def _reconcile_job_if_stale(self, job_id: str) -> Optional[Dict[str, Any]]:
         with self._lock:
             try:
-                metadata = self._load_metadata_unlocked(job_id)
+                with self._reconciliation_lock(job_id):
+                    metadata = self._load_metadata_unlocked(job_id)
+                    if not metadata or metadata.get("status") not in {
+                        JobStatus.PENDING.value,
+                        JobStatus.RUNNING.value,
+                    }:
+                        return metadata
+                    if self._owner_is_alive(metadata):
+                        return metadata
+
+                    previous_status = metadata["status"]
+                    terminated = self._terminate_verified_job_process(metadata)
+                    self._terminate_marked_job_processes(
+                        job_id,
+                        metadata.get("job_token"),
+                    )
+                    metadata["status"] = JobStatus.FAILED.value
+                    metadata["completed_at"] = datetime.now().isoformat()
+                    metadata["error"] = (
+                        f"Recovered stale {previous_status} job after owner loss "
+                        "or manager restart"
+                        + (
+                            "; terminated verified orphan process"
+                            if terminated
+                            else "; no verified live orphan process"
+                        )
+                    )
+                    try:
+                        self._save_metadata(job_id, metadata)
+                    except (ValueError, OSError) as exc:
+                        logger.error(
+                            f"Could not reconcile stale job {job_id}: {exc}"
+                        )
+                    return metadata
             except (ValueError, OSError, json.JSONDecodeError):
                 return None
-            if not metadata or metadata.get("status") not in {
-                JobStatus.PENDING.value,
-                JobStatus.RUNNING.value,
-            }:
-                return metadata
-            if self._owner_is_alive(metadata):
-                return metadata
-
-            previous_status = metadata["status"]
-            terminated = self._terminate_verified_job_process(metadata)
-            self._terminate_marked_job_processes(
-                job_id,
-                metadata.get("job_token"),
-            )
-            metadata["status"] = JobStatus.FAILED.value
-            metadata["completed_at"] = datetime.now().isoformat()
-            metadata["error"] = (
-                f"Recovered stale {previous_status} job after owner loss "
-                "or manager restart"
-                + (
-                    "; terminated verified orphan process"
-                    if terminated
-                    else "; no verified live orphan process"
-                )
-            )
-            try:
-                self._save_metadata(job_id, metadata)
-            except (ValueError, OSError) as exc:
-                logger.error(f"Could not reconcile stale job {job_id}: {exc}")
-            return metadata
 
     def _reconcile_stale_jobs(self) -> None:
         for candidate in self.jobs_dir.iterdir():
