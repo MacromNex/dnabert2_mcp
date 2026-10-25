@@ -124,7 +124,15 @@ def compute_metrics(eval_pred):
     accuracy = accuracy_score(labels, predictions)
     return {"accuracy": accuracy}
 
-def train_model(train_dataset, eval_dataset, model, tokenizer, output_dir, epochs=3):
+def train_model(
+    train_dataset,
+    eval_dataset,
+    model,
+    tokenizer,
+    output_dir,
+    epochs=3,
+    seed=42,
+):
     """Train the classification model."""
 
     # Data collator
@@ -148,6 +156,7 @@ def train_model(train_dataset, eval_dataset, model, tokenizer, output_dir, epoch
         metric_for_best_model="accuracy",
         greater_is_better=True,
         fp16=torch.cuda.is_available(),  # Use fp16 if CUDA available
+        seed=seed,
     )
 
     # Initialize trainer
@@ -200,8 +209,14 @@ def save_model_artifact(
 ):
     """Persist the exact artifact contract consumed by the prediction tool."""
     artifact_config = dict(CLASSIFIER_DEFAULT_CONFIG)
-    artifact_config["use_lora"] = bool(args.use_lora)
-    artifact_config["seed"] = 42
+    artifact_config.update(
+        {
+            "use_lora": bool(args.use_lora),
+            "epochs": args.epochs,
+            "max_length": args.max_length,
+            "seed": args.seed,
+        }
+    )
     artifact_metrics = dict(metrics)
     if "test_accuracy" not in artifact_metrics and "eval_accuracy" in metrics:
         artifact_metrics["test_accuracy"] = metrics["eval_accuracy"]
@@ -224,6 +239,7 @@ def main(argv=None):
     parser.add_argument('--epochs', type=int, default=3, help='Number of training epochs')
     parser.add_argument('--max_length', type=int, default=100, help='Maximum sequence length')
     parser.add_argument('--use_lora', action='store_true', help='Use LoRA for efficient fine-tuning')
+    parser.add_argument('--seed', type=int, default=42, help='Random seed')
     parser.add_argument('--output_dir', type=str, default='./results',
                         help='Directory to save model and results')
 
@@ -250,7 +266,7 @@ def main(argv=None):
     print(f"Found {num_labels} unique labels")
 
     print("Loading model and tokenizer...")
-    set_global_seed(42)
+    set_global_seed(args.seed)
     model, tokenizer = load_model_and_tokenizer(num_labels=num_labels, use_lora=args.use_lora)
 
     print("Creating datasets...")
@@ -280,7 +296,7 @@ def main(argv=None):
     # Train model
     trainer = train_model(
         train_dataset, eval_dataset, model, tokenizer,
-        args.output_dir, epochs=args.epochs
+        args.output_dir, epochs=args.epochs, seed=args.seed
     )
 
     # Evaluate on test set

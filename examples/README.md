@@ -107,13 +107,14 @@ Make predictions using pre-trained or fine-tuned DNABERT-2 models.
 **Examples:**
 ```bash
 # Single sequence prediction
+export DNABERT2_MODEL_ROOTS="$(cd ../results && pwd)"
 python use_case_4_predict_sequence.py \
-    --model_path ../results \
+    --model_path ../results/model \
     --sequence "ACGTAGCATCGGATCTATCTATCGATCTACGAGCATCTCGTTAGC"
 
 # Batch predictions with metrics
 python use_case_4_predict_sequence.py \
-    --model_path ../results \
+    --model_path ../results/model \
     --file data/test.csv \
     --output predictions.csv \
     --batch_size 32

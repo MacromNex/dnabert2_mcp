@@ -6,8 +6,8 @@ This script loads a pre-trained DNABERT-2 model and makes predictions on new DNA
 Supports both classification and embedding-based similarity prediction.
 
 Usage:
-    python use_case_4_predict_sequence.py --model_path results/ --sequence "ACGT..."
-    python use_case_4_predict_sequence.py --model_path results/ --file examples/data/test.csv
+    python use_case_4_predict_sequence.py --model_path results/model --sequence "ACGT..."
+    python use_case_4_predict_sequence.py --model_path results/model --file examples/data/test.csv
 """
 
 import argparse
@@ -24,8 +24,9 @@ import torch.nn.functional as F
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from lib.model_security import resolve_model_reference, validate_model_directory
+from predict_dna_sequences import load_prediction_artifact
 
-def load_model_and_tokenizer(model_path):
+def load_model_and_tokenizer(model_path, allow_base_model=False):
     """
     Load fine-tuned model and tokenizer from a directory.
 
@@ -35,37 +36,45 @@ def load_model_and_tokenizer(model_path):
     Returns:
         tuple: (model, tokenizer)
     """
-    try:
+    if model_path:
         resolved_model_path = validate_model_directory(
             model_path,
             require_safetensors=True,
         )
         model = AutoModelForSequenceClassification.from_pretrained(
-            str(resolved_model_path)
+            str(resolved_model_path),
+            trust_remote_code=True,
         )
-        tokenizer = AutoTokenizer.from_pretrained(str(resolved_model_path))
+        tokenizer = AutoTokenizer.from_pretrained(
+            str(resolved_model_path),
+            trust_remote_code=True,
+        )
         print(f"Loaded fine-tuned model from {resolved_model_path}")
         return model, tokenizer
-    except:
-        # Fall back to base model if no fine-tuned model found
-        print(f"Could not load model from {model_path}, using base DNABERT-2 model")
-        model_name = resolve_model_reference(None)
 
-        try:
-            # Try newer transformers version
-            config = BertConfig.from_pretrained(model_name)
-            config.num_labels = 2  # Default to binary classification
-            model = AutoModelForSequenceClassification.from_pretrained(
-                model_name, trust_remote_code=True, config=config
-            )
-        except:
-            # Fall back to older version
-            model = AutoModelForSequenceClassification.from_pretrained(
-                model_name, trust_remote_code=True, num_labels=2
-            )
+    if not allow_base_model:
+        raise ValueError(
+            "model_path is required unless --allow-base-model is explicitly set"
+        )
 
-        tokenizer = AutoTokenizer.from_pretrained(model_name, trust_remote_code=True)
-        return model, tokenizer
+    print("Using base DNABERT-2 model because --allow-base-model was set")
+    model_name = resolve_model_reference(None)
+
+    try:
+        # Try newer transformers version
+        config = BertConfig.from_pretrained(model_name)
+        config.num_labels = 2  # Default to binary classification
+        model = AutoModelForSequenceClassification.from_pretrained(
+            model_name, trust_remote_code=True, config=config
+        )
+    except Exception:
+        # Fall back to older version
+        model = AutoModelForSequenceClassification.from_pretrained(
+            model_name, trust_remote_code=True, num_labels=2
+        )
+
+    tokenizer = AutoTokenizer.from_pretrained(model_name, trust_remote_code=True)
+    return model, tokenizer
 
 def predict_sequence(sequence, model, tokenizer, max_length=512):
     """
@@ -160,6 +169,14 @@ def predict_batch(sequences, model, tokenizer, max_length=512, batch_size=16):
 
     return predictions
 
+
+def map_class_index(class_index, label_map):
+    """Map a model class index back to its original dataset label."""
+    if not label_map:
+        return class_index
+    return label_map.get(str(class_index), class_index)
+
+
 def load_sequences_from_file(file_path):
     """Load sequences from CSV file."""
     sequences = []
@@ -174,12 +191,15 @@ def load_sequences_from_file(file_path):
 
     return sequences, labels if labels else None
 
-def calculate_metrics(predictions, true_labels):
+def calculate_metrics(predictions, true_labels, label_map=None):
     """Calculate accuracy and other metrics if true labels are available."""
     if true_labels is None:
         return None
 
-    predicted_labels = [pred['predicted_class'] for pred in predictions]
+    predicted_labels = [
+        map_class_index(pred['predicted_class'], label_map)
+        for pred in predictions
+    ]
     correct = sum(1 for pred, true in zip(predicted_labels, true_labels) if pred == true)
     accuracy = correct / len(true_labels)
 
@@ -207,8 +227,10 @@ def calculate_metrics(predictions, true_labels):
 
 def main():
     parser = argparse.ArgumentParser(description="Make predictions with DNABERT-2")
-    parser.add_argument('--model_path', type=str, default='./results',
+    parser.add_argument('--model_path', type=str, default=None,
                         help='Path to fine-tuned model directory')
+    parser.add_argument('--allow-base-model', action='store_true',
+                        help='Explicitly allow the base model when no checkpoint is provided')
     parser.add_argument('--sequence', type=str, help='Single DNA sequence to predict')
     parser.add_argument('--file', type=str, help='CSV file with DNA sequences')
     parser.add_argument('--max_length', type=int, default=100, help='Maximum sequence length')
@@ -224,7 +246,13 @@ def main():
         return
 
     print("Loading model and tokenizer...")
-    model, tokenizer = load_model_and_tokenizer(args.model_path)
+    label_map = None
+    if args.model_path:
+        _, label_map = load_prediction_artifact(args.model_path)
+    model, tokenizer = load_model_and_tokenizer(
+        args.model_path,
+        allow_base_model=args.allow_base_model,
+    )
 
     # Determine number of classes from model
     num_classes = model.config.num_labels
@@ -235,9 +263,13 @@ def main():
         print(f"Making prediction for sequence: {args.sequence[:50]}...")
 
         result = predict_sequence(args.sequence, model, tokenizer, args.max_length)
+        original_prediction = map_class_index(
+            result['predicted_class'],
+            label_map,
+        )
 
         print(f"\nPrediction Results:")
-        print(f"  Predicted Class: {result['predicted_class']}")
+        print(f"  Predicted Class: {original_prediction}")
         print(f"  Confidence: {result['confidence']:.4f}")
         print(f"  All Probabilities: {result['all_probabilities']}")
 
@@ -260,7 +292,7 @@ def main():
 
         # Calculate metrics if true labels available
         if true_labels:
-            metrics = calculate_metrics(predictions, true_labels)
+            metrics = calculate_metrics(predictions, true_labels, label_map)
             print(f"\nPerformance Metrics:")
             print(f"  Overall Accuracy: {metrics['overall_accuracy']:.4f}")
             print(f"  Correct Predictions: {metrics['correct_predictions']}/{metrics['total_predictions']}")
@@ -274,9 +306,13 @@ def main():
         print(f"\nExample Predictions:")
         for i in range(min(5, len(predictions))):
             pred = predictions[i]
+            original_prediction = map_class_index(
+                pred['predicted_class'],
+                label_map,
+            )
             seq_preview = sequences[i][:30] + "..." if len(sequences[i]) > 30 else sequences[i]
             print(f"  Sequence {i}: {seq_preview}")
-            print(f"    Predicted: {pred['predicted_class']} (confidence: {pred['confidence']:.4f})")
+            print(f"    Predicted: {original_prediction} (confidence: {pred['confidence']:.4f})")
             if true_labels:
                 print(f"    True Label: {true_labels[i]}")
             print()
@@ -285,7 +321,10 @@ def main():
         if args.output:
             results_df = pd.DataFrame({
                 'sequence': sequences,
-                'predicted_class': [pred['predicted_class'] for pred in predictions],
+                'predicted_class': [
+                    map_class_index(pred['predicted_class'], label_map)
+                    for pred in predictions
+                ],
                 'confidence': [pred['confidence'] for pred in predictions],
                 'probabilities': [str(pred['all_probabilities']) for pred in predictions]
             })
@@ -293,7 +332,7 @@ def main():
             if true_labels:
                 results_df['true_label'] = true_labels
                 results_df['correct'] = [
-                    pred['predicted_class'] == true_label
+                    map_class_index(pred['predicted_class'], label_map) == true_label
                     for pred, true_label in zip(predictions, true_labels)
                 ]
 
