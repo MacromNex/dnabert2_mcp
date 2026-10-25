@@ -5,9 +5,10 @@ Provides both synchronous and asynchronous (submit) APIs for DNA sequence analys
 
 from fastmcp import FastMCP
 from pathlib import Path
-from typing import Optional, List, Dict, Any
+from typing import Annotated, List, Literal, Optional
 from contextlib import redirect_stdout
 import sys
+from pydantic import Field, StringConstraints
 
 # Setup paths
 SCRIPT_DIR = Path(__file__).parent.resolve()
@@ -24,6 +25,22 @@ from lib.io import load_sequence_records
 # Create MCP server
 mcp = FastMCP("DNABERT_2")
 
+JobId = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{8}$")]
+JobStatusFilter = Optional[
+    Literal["pending", "running", "completed", "failed", "cancelled"]
+]
+LogTail = Annotated[int, Field(ge=0, le=1000)]
+BatchSize = Annotated[int, Field(ge=1, le=512)]
+MaxSequenceLength = Annotated[int, Field(ge=1, le=512)]
+EpochCount = Annotated[int, Field(ge=1, le=100)]
+LearningRate = Annotated[float, Field(gt=0, le=1)]
+RandomSeed = Annotated[int, Field(ge=0, le=4294967295)]
+PoolingStrategy = Literal["cls", "mean", "max"]
+SimilarityMetric = Literal["cosine", "euclidean"]
+DeviceName = Optional[Literal["auto", "cuda", "cpu"]]
+SequenceText = Annotated[Optional[str], StringConstraints(max_length=100000)]
+InputFileList = Annotated[List[str], Field(min_length=1, max_length=100)]
+
 
 def _call_model_script(function, **kwargs):
     """Keep model diagnostics off the stdio JSON-RPC stream."""
@@ -35,7 +52,7 @@ def _call_model_script(function, **kwargs):
 # ==============================================================================
 
 @mcp.tool()
-def get_job_status(job_id: str) -> dict:
+def get_job_status(job_id: JobId) -> dict:
     """
     Get the status of a submitted job.
 
@@ -49,7 +66,7 @@ def get_job_status(job_id: str) -> dict:
 
 
 @mcp.tool()
-def get_job_result(job_id: str) -> dict:
+def get_job_result(job_id: JobId) -> dict:
     """
     Get the results of a completed job.
 
@@ -63,7 +80,7 @@ def get_job_result(job_id: str) -> dict:
 
 
 @mcp.tool()
-def get_job_log(job_id: str, tail: int = 50) -> dict:
+def get_job_log(job_id: JobId, tail: LogTail = 50) -> dict:
     """
     Get log output from a running or completed job.
 
@@ -78,7 +95,7 @@ def get_job_log(job_id: str, tail: int = 50) -> dict:
 
 
 @mcp.tool()
-def cancel_job(job_id: str) -> dict:
+def cancel_job(job_id: JobId) -> dict:
     """
     Cancel a running job.
 
@@ -92,7 +109,7 @@ def cancel_job(job_id: str) -> dict:
 
 
 @mcp.tool()
-def list_jobs(status: Optional[str] = None) -> dict:
+def list_jobs(status: JobStatusFilter = None) -> dict:
     """
     List all submitted jobs.
 
@@ -213,10 +230,10 @@ def score_sequences(
 def extract_dna_embeddings(
     input_file: str,
     output_file: Optional[str] = None,
-    batch_size: int = 32,
-    pooling: str = "cls",
-    max_seq_length: int = 100,
-    device: Optional[str] = None
+    batch_size: BatchSize = 32,
+    pooling: PoolingStrategy = "cls",
+    max_seq_length: MaxSequenceLength = 100,
+    device: DeviceName = None
 ) -> dict:
     """
     Extract DNA sequence embeddings using DNABERT (fast operation for <1000 sequences).
@@ -283,10 +300,10 @@ def extract_dna_embeddings(
 def extract_dna_embeddings_v2(
     input_file: str,
     output_file: Optional[str] = None,
-    batch_size: int = 32,
-    pooling: str = "cls",
-    max_seq_length: int = 100,
-    device: Optional[str] = None,
+    batch_size: BatchSize = 32,
+    pooling: PoolingStrategy = "cls",
+    max_seq_length: MaxSequenceLength = 100,
+    device: DeviceName = None,
     estimate_memory: bool = False,
     validate_sequences: bool = True
 ) -> dict:
@@ -366,11 +383,11 @@ def extract_dna_embeddings_v2(
 @mcp.tool()
 def analyze_sequence_similarity(
     input_file: Optional[str] = None,
-    seq1: Optional[str] = None,
-    seq2: Optional[str] = None,
+    seq1: SequenceText = None,
+    seq2: SequenceText = None,
     output_dir: Optional[str] = None,
-    metric: str = "cosine",
-    pooling: str = "mean",
+    metric: SimilarityMetric = "cosine",
+    pooling: PoolingStrategy = "mean",
     clusters: int = 2,
     visualize: bool = False
 ) -> dict:
@@ -434,11 +451,11 @@ def analyze_sequence_similarity(
 def predict_dna_sequences(
     model_path: str,
     input_file: Optional[str] = None,
-    sequence: Optional[str] = None,
+    sequence: SequenceText = None,
     output_file: Optional[str] = None,
-    device: Optional[str] = None,
-    max_length: int = 512,
-    batch_size: int = 16,
+    device: DeviceName = None,
+    max_length: MaxSequenceLength = 512,
+    batch_size: BatchSize = 16,
 ) -> dict:
     """
     Make predictions on DNA sequences using DNABERT-2.
@@ -496,14 +513,14 @@ def predict_dna_sequences(
 def classify_dna_sequences(
     input_dir: str,
     output_dir: Optional[str] = None,
-    epochs: int = 3,
-    max_length: int = 100,
+    epochs: EpochCount = 3,
+    max_length: MaxSequenceLength = 100,
     use_lora: bool = False,
-    batch_size_train: int = 8,
-    batch_size_eval: int = 16,
-    learning_rate: float = 2e-5,
-    seed: int = 42,
-    device: Optional[str] = None,
+    batch_size_train: BatchSize = 8,
+    batch_size_eval: BatchSize = 16,
+    learning_rate: LearningRate = 2e-5,
+    seed: RandomSeed = 42,
+    device: DeviceName = None,
 ) -> dict:
     """
     Fine-tune DNABERT-2 for DNA sequence classification.
@@ -546,14 +563,14 @@ def classify_dna_sequences(
 def submit_dna_classification(
     input_dir: str,
     output_dir: Optional[str] = None,
-    epochs: int = 3,
-    max_length: int = 100,
+    epochs: EpochCount = 3,
+    max_length: MaxSequenceLength = 100,
     use_lora: bool = False,
-    batch_size_train: int = 8,
-    batch_size_eval: int = 16,
-    learning_rate: float = 2e-5,
-    seed: int = 42,
-    device: Optional[str] = None,
+    batch_size_train: BatchSize = 8,
+    batch_size_eval: BatchSize = 16,
+    learning_rate: LearningRate = 2e-5,
+    seed: RandomSeed = 42,
+    device: DeviceName = None,
     job_name: Optional[str] = None
 ) -> dict:
     """
@@ -605,8 +622,8 @@ def submit_dna_classification(
 def submit_sequence_similarity(
     input_file: str,
     output_dir: Optional[str] = None,
-    metric: str = "cosine",
-    pooling: str = "mean",
+    metric: SimilarityMetric = "cosine",
+    pooling: PoolingStrategy = "mean",
     clusters: int = 2,
     visualize: bool = False,
     job_name: Optional[str] = None
@@ -653,9 +670,9 @@ def submit_dna_prediction(
     input_file: str,
     model_path: str,
     output_file: Optional[str] = None,
-    device: Optional[str] = None,
-    max_length: int = 512,
-    batch_size: int = 16,
+    device: DeviceName = None,
+    max_length: MaxSequenceLength = 512,
+    batch_size: BatchSize = 16,
     job_name: Optional[str] = None
 ) -> dict:
     """
@@ -844,10 +861,10 @@ def submit_sequence_scoring(
 @mcp.tool()
 def submit_dna_embeddings(
     input_file: str,
-    batch_size: int = 32,
-    pooling: str = "cls",
-    max_seq_length: int = 100,
-    device: Optional[str] = None,
+    batch_size: BatchSize = 32,
+    pooling: PoolingStrategy = "cls",
+    max_seq_length: MaxSequenceLength = 100,
+    device: DeviceName = None,
     output_dir: Optional[str] = None,
     job_name: Optional[str] = None
 ) -> dict:
@@ -891,10 +908,10 @@ def submit_dna_embeddings(
 @mcp.tool()
 def submit_dna_embeddings_v2(
     input_file: str,
-    batch_size: int = 32,
-    pooling: str = "cls",
-    max_seq_length: int = 100,
-    device: Optional[str] = None,
+    batch_size: BatchSize = 32,
+    pooling: PoolingStrategy = "cls",
+    max_seq_length: MaxSequenceLength = 100,
+    device: DeviceName = None,
     validate_sequences: bool = True,
     output_dir: Optional[str] = None,
     job_name: Optional[str] = None
@@ -975,7 +992,7 @@ def submit_phage_genome_design(
 
 @mcp.tool()
 def submit_batch_dna_generation(
-    prompt_files: List[str],
+    prompt_files: InputFileList,
     tokens: int = 500,
     output_dir: Optional[str] = None,
     job_name: Optional[str] = None
@@ -1009,8 +1026,8 @@ def submit_batch_dna_generation(
 
 @mcp.tool()
 def submit_batch_sequence_analysis(
-    sequence_files: List[str],
-    analysis_type: str = "all",
+    sequence_files: InputFileList,
+    analysis_type: Literal["scoring", "embeddings", "all"] = "all",
     output_dir: Optional[str] = None,
     job_name: Optional[str] = None
 ) -> dict:
@@ -1049,11 +1066,11 @@ def submit_batch_sequence_analysis(
 
 @mcp.tool()
 def submit_batch_dna_embeddings(
-    input_files: List[str],
-    batch_size: int = 32,
-    pooling: str = "cls",
-    max_seq_length: int = 100,
-    device: Optional[str] = None,
+    input_files: InputFileList,
+    batch_size: BatchSize = 32,
+    pooling: PoolingStrategy = "cls",
+    max_seq_length: MaxSequenceLength = 100,
+    device: DeviceName = None,
     validate_sequences: bool = True,
     output_dir: Optional[str] = None,
     job_name: Optional[str] = None

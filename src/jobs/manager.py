@@ -7,11 +7,13 @@ import json
 import os
 import re
 import signal
+import stat
 import subprocess
 import sys
 import threading
 import time
 import uuid
+from collections import deque
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -65,6 +67,7 @@ OUTPUT_CONTRACTS = {
     },
 }
 CANCEL_GRACE_SECONDS = 2.0
+LOG_TAIL_MAX = 1000
 DEFAULT_STORAGE_ROOT = Path("/data1024")
 
 
@@ -561,19 +564,62 @@ class JobManager:
 
     def get_job_log(self, job_id: str, tail: int = 50) -> Dict[str, Any]:
         """Get log output from a job."""
+        if (
+            not isinstance(tail, int)
+            or isinstance(tail, bool)
+            or tail < 0
+            or tail > LOG_TAIL_MAX
+        ):
+            return {
+                "status": "error",
+                "error": f"tail must be an integer between 0 and {LOG_TAIL_MAX}",
+            }
         try:
             job_dir = self._job_dir(job_id)
         except ValueError as exc:
             return {"status": "error", "error": str(exc)}
         log_file = job_dir / "job.log"
-        if not log_file.is_file():
+        try:
+            file_descriptor = os.open(
+                log_file,
+                os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0),
+            )
+        except OSError:
             return {"status": "error", "error": f"Log not found for job {job_id}"}
-        lines = log_file.readlines()
+
+        try:
+            file_stat = os.fstat(file_descriptor)
+            if not stat.S_ISREG(file_stat.st_mode):
+                return {
+                    "status": "error",
+                    "error": f"Log is not a regular file for job {job_id}",
+                }
+            if file_stat.st_size == 0:
+                return {"status": "error", "error": f"Log is empty for job {job_id}"}
+
+            total_lines = 0
+            log_lines = deque(maxlen=tail) if tail else []
+            with os.fdopen(
+                file_descriptor,
+                "r",
+                encoding="utf-8",
+                errors="replace",
+            ) as log_handle:
+                file_descriptor = -1
+                for line in log_handle:
+                    total_lines += 1
+                    log_lines.append(line)
+        except OSError:
+            return {"status": "error", "error": f"Could not read log for job {job_id}"}
+        finally:
+            if file_descriptor >= 0:
+                os.close(file_descriptor)
+
         return {
             "status": "success",
             "job_id": job_id,
-            "log_lines": lines[-tail:] if tail and tail > 0 else lines,
-            "total_lines": len(lines),
+            "log_lines": list(log_lines),
+            "total_lines": total_lines,
         }
 
     def cancel_job(self, job_id: str) -> Dict[str, Any]:

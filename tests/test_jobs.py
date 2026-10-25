@@ -71,6 +71,53 @@ def test_metadata_symlink_is_rejected(tmp_path):
     assert manager.get_job_result("deadbeef")["status"] == "error"
 
 
+def test_get_job_log_reads_tail_and_all_lines(tmp_path):
+    from src.jobs.manager import JobManager
+
+    manager = JobManager(jobs_dir=tmp_path / "jobs")
+    job_id = "deadbeef"
+    job_dir = manager.jobs_dir / job_id
+    job_dir.mkdir(parents=True)
+    (job_dir / "metadata.json").write_text(
+        json.dumps({"job_id": job_id, "status": "failed"})
+    )
+    (job_dir / "job.log").write_text(
+        "".join(f"line-{index}\n" for index in range(1, 101))
+    )
+
+    tail = manager.get_job_log(job_id, tail=3)
+    full = manager.get_job_log(job_id, tail=0)
+
+    assert tail["status"] == "success"
+    assert tail["log_lines"] == ["line-98\n", "line-99\n", "line-100\n"]
+    assert tail["total_lines"] == 100
+    assert full["status"] == "success"
+    assert len(full["log_lines"]) == 100
+
+
+def test_get_job_log_rejects_negative_tail_missing_and_symlink(tmp_path):
+    from src.jobs.manager import JobManager
+
+    manager = JobManager(jobs_dir=tmp_path / "jobs")
+    job_id = "deadbeef"
+    job_dir = manager.jobs_dir / job_id
+    job_dir.mkdir(parents=True)
+    (job_dir / "metadata.json").write_text(
+        json.dumps({"job_id": job_id, "status": "failed"})
+    )
+
+    assert manager.get_job_log(job_id, tail=-1)["status"] == "error"
+    assert manager.get_job_log(job_id, tail=1)["status"] == "error"
+
+    victim = tmp_path / "outside.log"
+    victim.write_text("OUTSIDE_SECRET\n")
+    (job_dir / "job.log").symlink_to(victim)
+    result = manager.get_job_log(job_id, tail=1)
+
+    assert result["status"] == "error"
+    assert "OUTSIDE_SECRET" not in json.dumps(result)
+
+
 def test_relative_job_paths_resolve_from_project_root(tmp_path):
     from src.jobs.manager import JobManager
 
