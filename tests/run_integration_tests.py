@@ -122,6 +122,14 @@ def job_inspection_succeeded(payload: Dict[str, Any]) -> bool:
     )
 
 
+def readme_shape_documented(readme: str) -> bool:
+    compact = " ".join(readme.split())
+    return bool(
+        'top-level object such as `{"DNABERT_2": {...}}`' in compact
+        and "outer `mcpServers` key" in compact
+    )
+
+
 class MCPTestRunner:
     def __init__(
         self,
@@ -344,27 +352,7 @@ class MCPTestRunner:
             if not job_id:
                 raise RuntimeError(f"job_id unavailable: {submitted_payload}")
 
-            deadline = asyncio.get_running_loop().time() + self.job_timeout
-            terminal_payload = {}
-            while asyncio.get_running_loop().time() < deadline:
-                status_result = await self.call_tool(
-                    "get_job_status",
-                    {"job_id": job_id},
-                    timeout=30,
-                )
-                terminal_payload = self.structured(status_result)
-                if terminal_payload.get("status") in {
-                    "completed",
-                    "failed",
-                    "cancelled",
-                }:
-                    break
-                await asyncio.sleep(0.5)
-            else:
-                raise TimeoutError(
-                    f"job {job_id} did not reach a terminal state in "
-                    f"{self.job_timeout}s"
-                )
+            terminal_payload = await self.wait_for_terminal_status(job_id)
 
             terminal_status = terminal_payload.get("status")
             result_payload = {}
@@ -427,6 +415,42 @@ class MCPTestRunner:
                 details={"job_id": job_id},
             )
             return False
+
+    async def wait_for_terminal_status(self, job_id: str) -> Dict[str, Any]:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self.job_timeout
+        while True:
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                raise TimeoutError(
+                    f"job {job_id} did not reach a terminal state in "
+                    f"{self.job_timeout}s"
+                )
+            try:
+                status_result = await self.call_tool(
+                    "get_job_status",
+                    {"job_id": job_id},
+                    timeout=min(30, remaining),
+                )
+            except asyncio.TimeoutError as exc:
+                raise TimeoutError(
+                    f"job {job_id} did not reach a terminal state in "
+                    f"{self.job_timeout}s"
+                ) from exc
+            payload = self.structured(status_result)
+            if payload.get("status") in {
+                "completed",
+                "failed",
+                "cancelled",
+            }:
+                return payload
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                raise TimeoutError(
+                    f"job {job_id} did not reach a terminal state in "
+                    f"{self.job_timeout}s"
+                )
+            await asyncio.sleep(min(0.5, remaining))
 
     async def test_error_contract(self) -> bool:
         async def rejected(tool: str, arguments: Dict[str, Any]) -> bool:

@@ -401,6 +401,7 @@ Use analyze_sequence_similarity with input_file "@examples/data/dev.csv", metric
 | `submit_dna_prediction` | Background prediction | >10min |
 | `submit_dna_embeddings` | Background embeddings (large datasets) | >10min |
 | `submit_dna_embeddings_v2` | Enhanced background embeddings | >10min |
+| `submit_sequence_embeddings` | Layer-specific background embeddings | >10min |
 | `submit_batch_dna_embeddings` | Batch embeddings extraction | >10min |
 | `submit_batch_sequence_analysis` | Comprehensive batch analysis | >10min |
 
@@ -430,6 +431,9 @@ Submit DNA classification training for dataset in "@examples/data" with epochs 5
 | `generate_dna_sequences` | DNA sequence generation with Evo2 |
 | `predict_variant_effects` | Variant pathogenicity prediction |
 | `score_sequences` | Large-scale sequence scoring |
+| `submit_dna_generation` | Background DNA sequence generation |
+| `submit_variant_effect_prediction` | Background variant effect prediction |
+| `submit_sequence_scoring` | Background sequence scoring |
 | `submit_phage_genome_design` | Novel phage genome design |
 | `submit_batch_dna_generation` | Batch DNA generation |
 

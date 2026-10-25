@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import time
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -90,6 +92,7 @@ def test_async_job_requires_successful_log(tmp_path):
 
 
 def test_readme_documents_fastmcp_413_commands():
+    runner_module = load_runner()
     readme = (PROJECT_ROOT / "README.md").read_text()
 
     assert (
@@ -102,6 +105,7 @@ def test_readme_documents_fastmcp_413_commands():
     assert "fastmcp dev src/server.py" not in readme
     assert "mcp.list_tools().keys()" not in readme
     assert "generated server-name entry" in readme
+    assert runner_module.readme_shape_documented(readme) is True
 
 
 def test_runner_consumes_list_tools_result_objects(tmp_path):
@@ -169,3 +173,54 @@ def test_runner_exact_tool_inventory_and_effective_timeout(tmp_path):
         job_timeout=900,
     )
     assert runner.wire_timeout >= 900
+
+
+def test_runner_job_timeout_is_a_strict_bound(tmp_path):
+    runner_module = load_runner()
+
+    class Session:
+        def __init__(self):
+            self.timeouts = []
+
+        async def call_tool(self, name, arguments, *, read_timeout_seconds):
+            self.timeouts.append(read_timeout_seconds)
+            await asyncio.sleep(10)
+
+    runner = runner_module.MCPTestRunner(
+        PROJECT_ROOT / "src" / "server.py",
+        tmp_path,
+        call_timeout=5,
+        job_timeout=0.3,
+    )
+    runner._session = Session()
+
+    async def invoke():
+        started = time.monotonic()
+        with pytest.raises(TimeoutError):
+            await runner.wait_for_terminal_status("deadbeef")
+        return time.monotonic() - started
+
+    elapsed = asyncio.run(invoke())
+
+    assert elapsed < 0.8
+    assert runner._session.timeouts
+    assert runner._session.timeouts[0] <= 0.3
+
+
+def test_readme_documents_all_runtime_tools():
+    runner_module = load_runner()
+    readme = (PROJECT_ROOT / "README.md").read_text()
+
+    missing = sorted(
+        name for name in runner_module.EXPECTED_TOOL_NAMES if name not in readme
+    )
+
+    assert missing == []
+
+
+def test_readme_shape_helper_rejects_weak_documentation():
+    runner_module = load_runner()
+    readme = (PROJECT_ROOT / "README.md").read_text()
+
+    assert runner_module.readme_shape_documented(readme) is True
+    assert runner_module.readme_shape_documented("generated server-name entry") is False
