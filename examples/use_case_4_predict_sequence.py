@@ -174,7 +174,25 @@ def map_class_index(class_index, label_map):
     """Map a model class index back to its original dataset label."""
     if not label_map:
         return class_index
-    return label_map.get(str(class_index), class_index)
+    key = str(class_index)
+    if key not in label_map:
+        raise ValueError(
+            f"model class index {class_index} is missing from label_map"
+        )
+    return label_map[key]
+
+
+def validate_class_mapping(num_classes, label_map):
+    """Require label_map to describe exactly the model's output classes."""
+    if not label_map:
+        return
+    expected = {str(index) for index in range(num_classes)}
+    actual = {str(key) for key in label_map}
+    if len(label_map) != num_classes or actual != expected:
+        raise ValueError(
+            "label_map class count/keys do not match model classes: "
+            f"model={num_classes}, label_map={sorted(actual)}"
+        )
 
 
 def load_sequences_from_file(file_path):
@@ -242,8 +260,7 @@ def main():
     args = parser.parse_args()
 
     if not args.sequence and not args.file:
-        print("Error: Must provide either --sequence or --file argument")
-        return
+        parser.error("Must provide either --sequence or --file argument")
 
     print("Loading model and tokenizer...")
     label_map = None
@@ -256,6 +273,7 @@ def main():
 
     # Determine number of classes from model
     num_classes = model.config.num_labels
+    validate_class_mapping(num_classes, label_map)
     print(f"Model configured for {num_classes} classes")
 
     if args.sequence:

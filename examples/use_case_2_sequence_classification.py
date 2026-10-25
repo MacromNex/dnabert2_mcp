@@ -132,6 +132,7 @@ def train_model(
     output_dir,
     epochs=3,
     seed=42,
+    learning_rate=2e-5,
 ):
     """Train the classification model."""
 
@@ -157,6 +158,7 @@ def train_model(
         greater_is_better=True,
         fp16=torch.cuda.is_available(),  # Use fp16 if CUDA available
         seed=seed,
+        learning_rate=learning_rate,
     )
 
     # Initialize trainer
@@ -215,6 +217,7 @@ def save_model_artifact(
             "epochs": args.epochs,
             "max_length": args.max_length,
             "seed": args.seed,
+            "learning_rate": args.learning_rate,
         }
     )
     artifact_metrics = dict(metrics)
@@ -240,6 +243,8 @@ def main(argv=None):
     parser.add_argument('--max_length', type=int, default=100, help='Maximum sequence length')
     parser.add_argument('--use_lora', action='store_true', help='Use LoRA for efficient fine-tuning')
     parser.add_argument('--seed', type=int, default=42, help='Random seed')
+    parser.add_argument('--learning_rate', type=float, default=2e-5,
+                        help='Learning rate')
     parser.add_argument('--output_dir', type=str, default='./results',
                         help='Directory to save model and results')
 
@@ -296,7 +301,10 @@ def main(argv=None):
     # Train model
     trainer = train_model(
         train_dataset, eval_dataset, model, tokenizer,
-        args.output_dir, epochs=args.epochs, seed=args.seed
+        args.output_dir,
+        epochs=args.epochs,
+        seed=args.seed,
+        learning_rate=args.learning_rate,
     )
 
     # Evaluate on test set

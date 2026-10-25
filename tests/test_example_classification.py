@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import pandas as pd
@@ -91,6 +94,7 @@ def test_save_model_artifact_creates_predictor_verifiable_contract(
         epochs=5,
         max_length=256,
         seed=123,
+        learning_rate=0.0002,
     )
 
     manifest = example.save_model_artifact(
@@ -122,6 +126,7 @@ def test_save_model_artifact_creates_predictor_verifiable_contract(
     assert metadata_payload["config"]["epochs"] == 5
     assert metadata_payload["config"]["max_length"] == 256
     assert metadata_payload["config"]["seed"] == 123
+    assert metadata_payload["config"]["learning_rate"] == 0.0002
 
 
 def test_save_model_artifact_handles_lora_and_noncontiguous_labels(
@@ -146,6 +151,7 @@ def test_save_model_artifact_handles_lora_and_noncontiguous_labels(
         epochs=1,
         max_length=32,
         seed=7,
+        learning_rate=0.0001,
     )
 
     manifest = example.save_model_artifact(
@@ -303,3 +309,39 @@ def test_prediction_example_maps_model_indices_to_original_labels():
     assert example.map_class_index(0, {"0": 10, "1": 20}) == 10
     assert example.map_class_index(1, {"0": 10, "1": 20}) == 20
     assert example.map_class_index(1, None) == 1
+
+
+def test_prediction_example_rejects_missing_label_key():
+    example = load_prediction_example()
+
+    with pytest.raises(ValueError, match="label_map"):
+        example.map_class_index(1, {"0": 10})
+
+
+def test_prediction_example_rejects_class_count_mismatch():
+    example = load_prediction_example()
+
+    with pytest.raises(ValueError, match="class"):
+        example.validate_class_mapping(2, {"0": 10})
+    example.validate_class_mapping(2, {"0": 10, "1": 20})
+
+
+def test_prediction_example_no_input_exits_nonzero(tmp_path):
+    environment = os.environ.copy()
+    environment["PYTHONDONTWRITEBYTECODE"] = "1"
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(PREDICTION_EXAMPLE_PATH),
+            "--model_path",
+            str(tmp_path / "model"),
+        ],
+        cwd=PROJECT_ROOT,
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+
+    assert result.returncode != 0
+    assert "Must provide either --sequence or --file" in result.stdout + result.stderr
