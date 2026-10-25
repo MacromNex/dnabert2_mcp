@@ -32,19 +32,42 @@ DEFAULT_OUTPUT = (
     / "integration"
     / "step7_integration_test_results.json"
 )
-EXPECTED_TOOLS = {
+EXPECTED_TOOL_NAMES = {
+    "analyze_sequence_similarity",
     "cancel_job",
+    "classify_dna_sequences",
     "extract_dna_embeddings",
+    "extract_dna_embeddings_v2",
+    "generate_dna_sequences",
     "get_job_log",
     "get_job_result",
     "get_job_status",
     "list_jobs",
+    "predict_dna_sequences",
+    "predict_variant_effects",
+    "score_sequences",
     "submit_batch_dna_embeddings",
+    "submit_batch_dna_generation",
+    "submit_batch_sequence_analysis",
+    "submit_dna_classification",
     "submit_dna_embeddings",
+    "submit_dna_embeddings_v2",
+    "submit_dna_generation",
+    "submit_dna_prediction",
+    "submit_phage_genome_design",
+    "submit_sequence_embeddings",
+    "submit_sequence_scoring",
+    "submit_sequence_similarity",
+    "submit_variant_effect_prediction",
 }
+EXPECTED_SEQUENCE_COUNT = 4
+EXPECTED_EMBEDDING_SHAPE = (EXPECTED_SEQUENCE_COUNT, 768)
 
 
-def inspect_npy_artifact(path: Path) -> Optional[Dict[str, Any]]:
+def inspect_npy_artifact(
+    path: Path,
+    expected_shape: Optional[tuple[int, int]] = None,
+) -> Optional[Dict[str, Any]]:
     if path.is_symlink() or not path.is_file() or path.stat().st_size <= 0:
         return None
     try:
@@ -52,6 +75,8 @@ def inspect_npy_artifact(path: Path) -> Optional[Dict[str, Any]]:
     except (OSError, ValueError):
         return None
     if array.ndim != 2 or array.shape[0] <= 0 or array.shape[1] <= 0:
+        return None
+    if expected_shape is not None and array.shape != expected_shape:
         return None
     if not np.isfinite(array).all():
         return None
@@ -78,7 +103,23 @@ def terminal_job_succeeded(payload: Dict[str, Any]) -> bool:
         for value in output_files.values()
         if isinstance(value, str) and value
     ]
-    return bool(paths) and all(inspect_npy_artifact(path) is not None for path in paths)
+    return bool(paths) and all(
+        inspect_npy_artifact(path, EXPECTED_EMBEDDING_SHAPE) is not None
+        for path in paths
+    )
+
+
+def job_inspection_succeeded(payload: Dict[str, Any]) -> bool:
+    log = payload.get("log") or {}
+    if not terminal_job_succeeded(payload):
+        return False
+    return bool(
+        log.get("status") == "success"
+        and isinstance(log.get("total_lines"), int)
+        and log["total_lines"] > 0
+        and isinstance(log.get("log_lines"), list)
+        and log["log_lines"]
+    )
 
 
 class MCPTestRunner:
@@ -97,6 +138,10 @@ class MCPTestRunner:
         self.temp_dir = self.run_root / "tmp"
         self.call_timeout = call_timeout
         self.job_timeout = job_timeout
+        self.wire_timeout = max(
+            600.0,
+            self.job_timeout + self.call_timeout * 4,
+        )
         self.run_root.mkdir(parents=True)
         self.jobs_dir.mkdir()
         self.temp_dir.mkdir()
@@ -200,18 +245,25 @@ class MCPTestRunner:
             )
             tools = listing.tools
             names = sorted(tool.name for tool in tools)
-            missing = sorted(EXPECTED_TOOLS - set(names))
-            success = not missing and len(names) >= len(EXPECTED_TOOLS)
+            discovered = set(names)
+            missing = sorted(EXPECTED_TOOL_NAMES - discovered)
+            unexpected = sorted(discovered - EXPECTED_TOOL_NAMES)
+            success = discovered == EXPECTED_TOOL_NAMES
             self.results["tool_count"] = len(names)
             self.log_test(
                 "tool_discovery",
                 "passed" if success else "failed",
                 notes=f"Discovered {len(names)} tools",
-                error=f"Missing tools: {missing}" if missing else "",
+                error=(
+                    f"Missing tools: {missing}; unexpected tools: {unexpected}"
+                    if missing or unexpected
+                    else ""
+                ),
                 details={
                     "tool_count": len(names),
                     "tools": names,
                     "missing_required_tools": missing,
+                    "unexpected_tools": unexpected,
                 },
             )
             return success
@@ -250,12 +302,14 @@ class MCPTestRunner:
                 },
             )
             payload = self.structured(result)
-            artifact = inspect_npy_artifact(output_file)
+            artifact = inspect_npy_artifact(
+                output_file,
+                EXPECTED_EMBEDDING_SHAPE,
+            )
             success = (
                 payload.get("status") == "success"
                 and artifact is not None
-                and artifact["shape"][1] == 768
-                and artifact["shape"][0] == payload.get("num_sequences")
+                and payload.get("num_sequences") == EXPECTED_SEQUENCE_COUNT
             )
             if artifact:
                 self.results["artifacts"].append(artifact)
@@ -332,12 +386,19 @@ class MCPTestRunner:
             except Exception as exc:
                 log_payload = {"status": "error", "error": str(exc)}
 
-            combined = {"status": terminal_status, "result": result_payload}
-            success = terminal_job_succeeded(combined)
+            combined = {
+                "status": terminal_status,
+                "result": result_payload,
+                "log": log_payload,
+            }
+            success = job_inspection_succeeded(combined)
             artifacts = []
             if success:
                 for value in result_payload.get("output_files", {}).values():
-                    artifact = inspect_npy_artifact(Path(value))
+                    artifact = inspect_npy_artifact(
+                        Path(value),
+                        EXPECTED_EMBEDDING_SHAPE,
+                    )
                     if artifact:
                         artifacts.append(artifact)
                         self.results["artifacts"].append(artifact)
@@ -450,7 +511,12 @@ class MCPTestRunner:
         print(f"DNABERT-2 MCP Integration Tests\nServer: {self.server_path}\n")
         self.test_data_files()
         try:
-            asyncio.run(asyncio.wait_for(self.run_wire_tests(), timeout=600))
+            asyncio.run(
+                asyncio.wait_for(
+                    self.run_wire_tests(),
+                    timeout=self.wire_timeout,
+                )
+            )
         except Exception as exc:
             self.log_test(
                 "mcp_initialize",

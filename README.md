@@ -227,9 +227,11 @@ mamba activate ./env
 fastmcp install mcp-json src/server.py --name DNABERT_2 --with-requirements requirements.txt
 ```
 
-Add the generated `mcpServers` entry to the intended client configuration.
-FastMCP generates a `uv run` command; for this project's pinned CUDA wheel,
-prefer the Option 1 command that uses the already-qualified `env/bin/python`.
+Add the generated server-name entry to the intended client configuration.
+FastMCP emits a top-level object such as `{"DNABERT_2": {...}}`; clients that
+require an outer `mcpServers` key need that wrapper added manually. FastMCP also
+generates a `uv run` command; for this project's pinned CUDA wheel, prefer the
+Option 1 command that uses the already-qualified `env/bin/python`.
 
 ### Option 3: Configure in settings.json
 

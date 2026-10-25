@@ -34,16 +34,35 @@ def test_mcp_tools():
     tools = asyncio.run(server.mcp.list_tools())
     names = {tool.name for tool in tools}
     expected_tools = {
-        "get_job_status",
-        "get_job_result",
-        "get_job_log",
-        "list_jobs",
+        "analyze_sequence_similarity",
+        "cancel_job",
+        "classify_dna_sequences",
         "extract_dna_embeddings",
+        "extract_dna_embeddings_v2",
+        "generate_dna_sequences",
+        "get_job_log",
+        "get_job_result",
+        "get_job_status",
+        "list_jobs",
+        "predict_dna_sequences",
+        "predict_variant_effects",
+        "score_sequences",
+        "submit_batch_dna_embeddings",
+        "submit_batch_dna_generation",
+        "submit_batch_sequence_analysis",
+        "submit_dna_classification",
         "submit_dna_embeddings",
+        "submit_dna_embeddings_v2",
+        "submit_dna_generation",
+        "submit_dna_prediction",
+        "submit_phage_genome_design",
+        "submit_sequence_embeddings",
+        "submit_sequence_scoring",
+        "submit_sequence_similarity",
+        "submit_variant_effect_prediction",
     }
 
-    assert expected_tools <= names
-    assert len(names) == 26
+    assert names == expected_tools
 
 def main():
     """Run all tests."""

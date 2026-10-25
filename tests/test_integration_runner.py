@@ -52,16 +52,41 @@ def test_runner_does_not_treat_cancelled_or_missing_artifacts_as_success(
     ) is False
 
     artifact = tmp_path / "embeddings.npy"
-    np.save(artifact, np.ones((1, 4), dtype=np.float32))
-    assert runner.terminal_job_succeeded(
-        {
-            "status": "completed",
-            "result": {
-                "status": "success",
-                "output_files": {"embeddings": str(artifact)},
-            },
-        }
-    ) is True
+    np.save(artifact, np.ones((1, 768), dtype=np.float32))
+    completed_payload = {
+        "status": "completed",
+        "result": {
+            "status": "success",
+            "output_files": {"embeddings": str(artifact)},
+        },
+    }
+    assert runner.terminal_job_succeeded(completed_payload) is False
+
+    np.save(artifact, np.ones((4, 768), dtype=np.float32))
+    assert runner.terminal_job_succeeded(completed_payload) is True
+
+
+def test_async_job_requires_successful_log(tmp_path):
+    runner = load_runner()
+    artifact = tmp_path / "embeddings.npy"
+    np.save(artifact, np.ones((4, 768), dtype=np.float32))
+    payload = {
+        "status": "completed",
+        "result": {
+            "status": "success",
+            "output_files": {"embeddings": str(artifact)},
+        },
+        "log": {"status": "error", "error": "log unavailable"},
+    }
+
+    assert runner.job_inspection_succeeded(payload) is False
+
+    payload["log"] = {
+        "status": "success",
+        "log_lines": ["complete\n"],
+        "total_lines": 1,
+    }
+    assert runner.job_inspection_succeeded(payload) is True
 
 
 def test_readme_documents_fastmcp_413_commands():
@@ -76,6 +101,7 @@ def test_readme_documents_fastmcp_413_commands():
     assert "print([tool.name for tool in asyncio.run(mcp.list_tools())])" in readme
     assert "fastmcp dev src/server.py" not in readme
     assert "mcp.list_tools().keys()" not in readme
+    assert "generated server-name entry" in readme
 
 
 def test_runner_consumes_list_tools_result_objects(tmp_path):
@@ -91,7 +117,7 @@ def test_runner_consumes_list_tools_result_objects(tmp_path):
 
     class Session:
         async def list_tools(self):
-            return Listing(sorted(runner_module.EXPECTED_TOOLS))
+            return Listing(sorted(runner_module.EXPECTED_TOOL_NAMES))
 
     runner = runner_module.MCPTestRunner(
         PROJECT_ROOT / "src" / "server.py",
@@ -100,4 +126,46 @@ def test_runner_consumes_list_tools_result_objects(tmp_path):
     runner._session = Session()
 
     assert asyncio.run(runner.test_tool_discovery()) is True
-    assert runner.results["tool_count"] == len(runner_module.EXPECTED_TOOLS)
+    assert runner.results["tool_count"] == 26
+
+
+def test_runner_exact_tool_inventory_and_effective_timeout(tmp_path):
+    runner_module = load_runner()
+
+    expected = {
+        "analyze_sequence_similarity",
+        "cancel_job",
+        "classify_dna_sequences",
+        "extract_dna_embeddings",
+        "extract_dna_embeddings_v2",
+        "generate_dna_sequences",
+        "get_job_log",
+        "get_job_result",
+        "get_job_status",
+        "list_jobs",
+        "predict_dna_sequences",
+        "predict_variant_effects",
+        "score_sequences",
+        "submit_batch_dna_embeddings",
+        "submit_batch_dna_generation",
+        "submit_batch_sequence_analysis",
+        "submit_dna_classification",
+        "submit_dna_embeddings",
+        "submit_dna_embeddings_v2",
+        "submit_dna_generation",
+        "submit_dna_prediction",
+        "submit_phage_genome_design",
+        "submit_sequence_embeddings",
+        "submit_sequence_scoring",
+        "submit_sequence_similarity",
+        "submit_variant_effect_prediction",
+    }
+    assert runner_module.EXPECTED_TOOL_NAMES == expected
+
+    runner = runner_module.MCPTestRunner(
+        PROJECT_ROOT / "src" / "server.py",
+        tmp_path,
+        call_timeout=30,
+        job_timeout=900,
+    )
+    assert runner.wire_timeout >= 900
