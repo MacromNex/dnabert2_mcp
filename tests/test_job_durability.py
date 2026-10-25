@@ -618,3 +618,95 @@ def test_worker_supervision_stops_job_when_server_parent_is_sigkilled(tmp_path):
             force_kill(supervisor_pid)
         if worker_pid:
             force_kill(worker_pid)
+
+
+def test_observer_reconciles_job_after_owner_process_dies(tmp_path):
+    from src.jobs.manager import JobManager
+
+    project = tmp_path / "project"
+    scripts = project / "scripts"
+    scripts.mkdir(parents=True)
+    worker_pid_file = tmp_path / "worker.pid"
+    worker = scripts / "worker.py"
+    worker.write_text(
+        textwrap.dedent(
+            f"""
+            import os
+            import time
+            from pathlib import Path
+
+            Path({str(worker_pid_file)!r}).write_text(str(os.getpid()))
+            while True:
+                time.sleep(1)
+            """
+        ).lstrip()
+    )
+    jobs_dir = tmp_path / "jobs"
+    job_id_file = tmp_path / "job-id.txt"
+    driver = tmp_path / "driver.py"
+    repo_root = Path(__file__).resolve().parents[1]
+    driver.write_text(
+        textwrap.dedent(
+            f"""
+            import sys
+            import time
+            from pathlib import Path
+
+            sys.path.insert(0, {str(repo_root)!r})
+            from src.jobs.manager import JobManager
+
+            manager = JobManager(jobs_dir=Path({str(jobs_dir)!r}))
+            submitted = manager.submit_job(
+                script_path={str(worker)!r},
+                args={{}},
+                job_name="owner-death-observer",
+            )
+            Path({str(job_id_file)!r}).write_text(submitted["job_id"])
+            while True:
+                time.sleep(1)
+            """
+        ).lstrip()
+    )
+    owner_process = subprocess.Popen([sys.executable, str(driver)], cwd=repo_root)
+    worker_pid = None
+    supervisor_pid = None
+
+    try:
+        wait_until(job_id_file.is_file, message="owner did not submit a job")
+        wait_until(worker_pid_file.is_file, message="worker did not start")
+        worker_pid = int(worker_pid_file.read_text())
+        job_id = job_id_file.read_text()
+        metadata_file = jobs_dir / job_id / "metadata.json"
+        wait_until(metadata_file.is_file, message="metadata was not written")
+        metadata = json.loads(metadata_file.read_text())
+        supervisor_pid = metadata["pid"]
+
+        observer = JobManager(jobs_dir=jobs_dir)
+        assert observer.get_job_status(job_id)["status"] == "running"
+
+        os.kill(owner_process.pid, signal.SIGKILL)
+        owner_process.wait(timeout=5)
+        wait_until(
+            lambda: not process_is_alive(supervisor_pid),
+            message="supervisor survived owner death",
+        )
+        wait_until(
+            lambda: not process_is_alive(worker_pid),
+            message="worker survived owner death",
+        )
+
+        status = observer.get_job_status(job_id)
+        repeated = observer.get_job_status(job_id)
+
+        assert status["status"] == "failed", status
+        assert "stale" in status.get("error", "").lower()
+        assert repeated["status"] == "failed"
+        assert repeated.get("completed_at") == status.get("completed_at")
+    finally:
+        if owner_process.poll() is None:
+            owner_process.kill()
+            owner_process.wait(timeout=5)
+        if supervisor_pid:
+            force_kill(supervisor_pid)
+        if worker_pid:
+            force_kill(worker_pid)

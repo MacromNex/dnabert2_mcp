@@ -766,6 +766,43 @@ class JobManager:
             self._terminate_process_group(process)
         self._terminate_marked_job_processes(job_id, metadata.get("job_token"))
 
+    def _reconcile_job_if_stale(self, job_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            try:
+                metadata = self._load_metadata_unlocked(job_id)
+            except (ValueError, OSError, json.JSONDecodeError):
+                return None
+            if not metadata or metadata.get("status") not in {
+                JobStatus.PENDING.value,
+                JobStatus.RUNNING.value,
+            }:
+                return metadata
+            if self._owner_is_alive(metadata):
+                return metadata
+
+            previous_status = metadata["status"]
+            terminated = self._terminate_verified_job_process(metadata)
+            self._terminate_marked_job_processes(
+                job_id,
+                metadata.get("job_token"),
+            )
+            metadata["status"] = JobStatus.FAILED.value
+            metadata["completed_at"] = datetime.now().isoformat()
+            metadata["error"] = (
+                f"Recovered stale {previous_status} job after owner loss "
+                "or manager restart"
+                + (
+                    "; terminated verified orphan process"
+                    if terminated
+                    else "; no verified live orphan process"
+                )
+            )
+            try:
+                self._save_metadata(job_id, metadata)
+            except (ValueError, OSError) as exc:
+                logger.error(f"Could not reconcile stale job {job_id}: {exc}")
+            return metadata
+
     def _reconcile_stale_jobs(self) -> None:
         for candidate in self.jobs_dir.iterdir():
             if (
@@ -774,39 +811,7 @@ class JobManager:
                 or not JOB_ID_PATTERN.fullmatch(candidate.name)
             ):
                 continue
-            try:
-                metadata = self._load_metadata_unlocked(candidate.name)
-            except (ValueError, OSError, json.JSONDecodeError):
-                continue
-            if not metadata or metadata.get("status") not in {
-                JobStatus.PENDING.value,
-                JobStatus.RUNNING.value,
-            }:
-                continue
-            if self._owner_is_alive(metadata):
-                continue
-            previous_status = metadata["status"]
-            terminated = self._terminate_verified_job_process(metadata)
-            self._terminate_marked_job_processes(
-                candidate.name,
-                metadata.get("job_token"),
-            )
-            metadata["status"] = JobStatus.FAILED.value
-            metadata["completed_at"] = datetime.now().isoformat()
-            metadata["error"] = (
-                f"Recovered stale {previous_status} job after manager restart"
-                + (
-                    "; terminated verified orphan process"
-                    if terminated
-                    else "; no verified live orphan process"
-                )
-            )
-            try:
-                self._save_metadata(candidate.name, metadata)
-            except (ValueError, OSError) as exc:
-                logger.error(
-                    f"Could not reconcile stale job {candidate.name}: {exc}"
-                )
+            self._reconcile_job_if_stale(candidate.name)
 
     def get_job_status(self, job_id: str) -> Dict[str, Any]:
         """Get status of a submitted job."""
@@ -814,7 +819,7 @@ class JobManager:
             self._job_dir(job_id)
         except ValueError as exc:
             return {"status": "error", "error": str(exc)}
-        metadata = self._load_metadata(job_id)
+        metadata = self._reconcile_job_if_stale(job_id)
         if not metadata:
             return {"status": "error", "error": f"Job {job_id} not found"}
         result = {
@@ -839,7 +844,7 @@ class JobManager:
             self._job_dir(job_id)
         except ValueError as exc:
             return {"status": "error", "error": str(exc)}
-        metadata = self._load_metadata(job_id)
+        metadata = self._reconcile_job_if_stale(job_id)
         if not metadata:
             return {"status": "error", "error": f"Job {job_id} not found"}
         if metadata["status"] != JobStatus.COMPLETED.value:
@@ -870,6 +875,7 @@ class JobManager:
             directory_fd = self._open_job_dir_fd(job_id)
         except ValueError as exc:
             return {"status": "error", "error": str(exc)}
+        self._reconcile_job_if_stale(job_id)
         try:
             file_descriptor = os.open(
                 "job.log",
@@ -926,7 +932,7 @@ class JobManager:
             return {"status": "error", "error": str(exc)}
 
         with self._lock:
-            metadata = self._load_metadata_unlocked(job_id)
+            metadata = self._reconcile_job_if_stale(job_id)
             if not metadata:
                 return {"status": "error", "error": f"Job {job_id} not found"}
             current = metadata.get("status")
@@ -1020,7 +1026,7 @@ class JobManager:
         for job_dir in self.jobs_dir.iterdir():
             if not job_dir.is_dir() or not JOB_ID_PATTERN.fullmatch(job_dir.name):
                 continue
-            metadata = self._load_metadata(job_dir.name)
+            metadata = self._reconcile_job_if_stale(job_dir.name)
             if metadata and (status is None or metadata["status"] == status):
                 jobs.append(
                     {
