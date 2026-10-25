@@ -8,6 +8,7 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -97,12 +98,19 @@ def terminal_job_succeeded(payload: Dict[str, Any]) -> bool:
     result = payload.get("result") or {}
     if result.get("status") != "success":
         return False
-    output_files = result.get("output_files") or {}
-    paths = [
-        Path(value)
-        for value in output_files.values()
-        if isinstance(value, str) and value
-    ]
+    output_files = result.get("output_files")
+    if not isinstance(output_files, dict) or not output_files:
+        return False
+    paths = []
+    for key, value in output_files.items():
+        if (
+            not isinstance(key, str)
+            or not key
+            or not isinstance(value, str)
+            or not value
+        ):
+            return False
+        paths.append(Path(value))
     return bool(paths) and all(
         inspect_npy_artifact(path, EXPECTED_EMBEDDING_SHAPE) is not None
         for path in paths
@@ -128,6 +136,36 @@ def readme_shape_documented(readme: str) -> bool:
         'top-level object such as `{"DNABERT_2": {...}}`' in compact
         and "outer `mcpServers` key" in compact
     )
+
+
+def parse_documented_tool_names(readme: str) -> set[str]:
+    names = set()
+    for heading in (
+        "### Job Management Tools",
+        "### Synchronous Tools",
+        "### Submit Tools",
+        "### Planned Tools",
+    ):
+        start = readme.find(heading)
+        if start < 0:
+            continue
+        next_heading = re.search(
+            r"^#{2,3} ",
+            readme[start + len(heading) :],
+            flags=re.MULTILINE,
+        )
+        if next_heading:
+            end = start + len(heading) + next_heading.start()
+        else:
+            end = len(readme)
+        names.update(
+            re.findall(
+                r"^\|\s*`([^`]+)`\s*\|",
+                readme[start:end],
+                flags=re.MULTILINE,
+            )
+        )
+    return names
 
 
 class MCPTestRunner:

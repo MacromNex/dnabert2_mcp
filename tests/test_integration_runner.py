@@ -66,6 +66,10 @@ def test_runner_does_not_treat_cancelled_or_missing_artifacts_as_success(
 
     np.save(artifact, np.ones((4, 768), dtype=np.float32))
     assert runner.terminal_job_succeeded(completed_payload) is True
+    completed_payload["result"]["output_files"]["malformed"] = None
+    assert runner.terminal_job_succeeded(completed_payload) is False
+    completed_payload["result"]["output_files"]["malformed"] = ""
+    assert runner.terminal_job_succeeded(completed_payload) is False
 
 
 def test_async_job_requires_successful_log(tmp_path):
@@ -211,11 +215,25 @@ def test_readme_documents_all_runtime_tools():
     runner_module = load_runner()
     readme = (PROJECT_ROOT / "README.md").read_text()
 
-    missing = sorted(
-        name for name in runner_module.EXPECTED_TOOL_NAMES if name not in readme
+    documented = runner_module.parse_documented_tool_names(readme)
+
+    assert documented == runner_module.EXPECTED_TOOL_NAMES
+    assert "**26 tools**" in readme
+
+
+def test_readme_tool_table_parser_detects_extra_entries():
+    runner_module = load_runner()
+    readme = (PROJECT_ROOT / "README.md").read_text()
+    mutated = readme.replace(
+        "| `list_jobs` | List all jobs | status (str, optional) |",
+        "| `list_jobs` | List all jobs | status (str, optional) |\n"
+        "| `unexpected_tool` | Unexpected | none |",
     )
 
-    assert missing == []
+    documented = runner_module.parse_documented_tool_names(mutated)
+
+    assert "unexpected_tool" in documented
+    assert documented != runner_module.EXPECTED_TOOL_NAMES
 
 
 def test_readme_shape_helper_rejects_weak_documentation():
