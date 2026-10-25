@@ -1,6 +1,7 @@
 example/
 /data/
 results/
+/similarity_results/
 __pycache__/
 *.swp
 *.out
