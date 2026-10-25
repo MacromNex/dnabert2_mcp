@@ -76,10 +76,15 @@ class JobManager:
     """Manages asynchronous job execution with isolated state and artifacts."""
 
     def __init__(self, jobs_dir: Path = None):
-        explicit_jobs_dir = jobs_dir is not None
+        configured_jobs_dir = (
+            jobs_dir
+            if jobs_dir is not None
+            else os.environ.get("DNABERT2_JOBS_DIR") or None
+        )
+        explicit_jobs_dir = configured_jobs_dir is not None
         self.jobs_dir = (
-            Path(jobs_dir).expanduser().resolve()
-            if jobs_dir
+            Path(configured_jobs_dir).expanduser().resolve()
+            if configured_jobs_dir
             else Path(__file__).parent.parent.parent / "jobs"
         )
         self.allowed_output_root = (

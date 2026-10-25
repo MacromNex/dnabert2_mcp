@@ -75,6 +75,20 @@ def test_job_manager_uses_current_python(monkeypatch, tmp_path):
     assert json.loads(artifact.read_text())["executable"] == sys.executable
 
 
+def test_job_manager_jobs_dir_can_be_isolated_by_environment(
+    monkeypatch,
+    tmp_path,
+):
+    from src.jobs.manager import JobManager
+
+    jobs_dir = tmp_path / "isolated-jobs"
+    monkeypatch.setenv("DNABERT2_JOBS_DIR", str(jobs_dir))
+
+    manager = JobManager()
+
+    assert manager.jobs_dir == jobs_dir.resolve()
+
+
 def test_sync_embedding_does_not_write_diagnostics_to_stdout(
     monkeypatch, capsys, tmp_path
 ):

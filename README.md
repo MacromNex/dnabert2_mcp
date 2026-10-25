@@ -207,25 +207,29 @@ python scripts/classify_dna_sequences.py \
 
 ## MCP Server Installation
 
-### Option 1: Using fastmcp (Recommended)
+### Option 1: Manual Installation for Claude Code (Recommended)
 
 ```bash
-# Activate main environment
-mamba activate ./env
-
-# Install MCP server for Claude Code
-fastmcp install src/server.py --name DNABERT_2
-```
-
-### Option 2: Manual Installation for Claude Code
-
-```bash
-# Add MCP server to Claude Code
+# Add MCP server using the environment created by quick_setup.sh
 claude mcp add DNABERT_2 -- $(pwd)/env/bin/python $(pwd)/src/server.py
 
 # Verify installation
 claude mcp list
 ```
+
+### Option 2: Generate an MCP client configuration with FastMCP
+
+```bash
+# Activate main environment
+mamba activate ./env
+
+# Generate a portable configuration without modifying global client settings
+fastmcp install mcp-json src/server.py --name DNABERT_2 --with-requirements requirements.txt
+```
+
+Add the generated `mcpServers` entry to the intended client configuration.
+FastMCP generates a `uv run` command; for this project's pinned CUDA wheel,
+prefer the Option 1 command that uses the already-qualified `env/bin/python`.
 
 ### Option 3: Configure in settings.json
 
@@ -620,9 +624,12 @@ claude mcp add DNABERT_2 -- $(pwd)/env/bin/python $(pwd)/src/server.py
 
 **Problem:** Tools not working
 ```bash
-# Test server directly
+# Test the server through the asynchronous FastMCP API
 mamba activate ./env
-python -c "from src.server import mcp; print(list(mcp.list_tools().keys()))"
+python -c "import asyncio; from src.server import mcp; print([tool.name for tool in asyncio.run(mcp.list_tools())])"
+
+# Inspect the registered tools and schemas with the FastMCP 4.1.3 CLI
+fastmcp inspect src/server.py
 ```
 
 ### Job Issues
@@ -668,19 +675,22 @@ Use get_job_log with job_id "<job_id>" and tail 100 to see error details
 # Activate main environment
 mamba activate ./env
 
-# Run integration tests
+# Run wire-level MCP integration tests (real model, CPU)
 python tests/run_integration_tests.py
 
-# Run specific server tests
-python tests/test_server.py
+# Run the full regression suite
+python -m pytest -q
 ```
 
 ### Starting Dev Server
 
 ```bash
-# Run MCP server in development mode
+# Inspect the server without launching the browser UI
 mamba activate ./env
-fastmcp dev src/server.py
+fastmcp inspect src/server.py
+
+# Launch the MCP Inspector development UI
+fastmcp dev inspector src/server.py
 ```
 
 ### Adding New Tools
