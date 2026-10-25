@@ -44,6 +44,7 @@ Fine-tune DNABERT-2 for binary or multi-class classification tasks.
 - Automatic evaluation and metrics
 - GPU/CPU compatible
 - Configurable training parameters
+- Saves a reloadable model, tokenizer, label map, metadata, and manifest
 
 **Examples:**
 ```bash
@@ -60,6 +61,11 @@ python use_case_2_sequence_classification.py \
     --use_lora \
     --output_dir ../results
 ```
+
+The command writes evaluation output to `results/test_results.txt` and the
+reloadable model artifact to `results/model/`.
+To use that artifact with the shared prediction script, add
+`results/` to `DNABERT2_MODEL_ROOTS`.
 
 ### 3. DNA Sequence Similarity Analysis (`use_case_3_sequence_similarity.py`)
 
@@ -117,9 +123,9 @@ python use_case_4_predict_sequence.py \
 
 The `data/` subdirectory contains sample DNA sequence datasets:
 
-- `train.csv`: 100 DNA sequences with binary labels for training
-- `dev.csv`: 100 DNA sequences with binary labels for validation
-- `test.csv`: 100 DNA sequences with binary labels for testing
+- `train.csv`: 12 DNA sequences with binary labels for training
+- `dev.csv`: 4 DNA sequences with binary labels for validation
+- `test.csv`: 4 DNA sequences with binary labels for testing
 
 **Data Format:**
 ```csv

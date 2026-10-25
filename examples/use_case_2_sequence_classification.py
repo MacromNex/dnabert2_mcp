@@ -29,6 +29,12 @@ from torch.utils.data import Dataset
 from peft import LoraConfig, get_peft_model, TaskType
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from classify_dna_sequences import (
+    DEFAULT_CONFIG as CLASSIFIER_DEFAULT_CONFIG,
+    encode_class_labels,
+    save_classification_artifact,
+    set_global_seed,
+)
 from lib.model_security import resolve_model_reference
 
 class DNADataset(Dataset):
@@ -182,7 +188,36 @@ def evaluate_model(trainer, test_dataset):
 
     return results
 
-def main():
+
+def save_model_artifact(
+    model,
+    tokenizer,
+    output_dir,
+    label_map,
+    args,
+    dataset_sizes,
+    metrics,
+):
+    """Persist the exact artifact contract consumed by the prediction tool."""
+    artifact_config = dict(CLASSIFIER_DEFAULT_CONFIG)
+    artifact_config["use_lora"] = bool(args.use_lora)
+    artifact_config["seed"] = 42
+    artifact_metrics = dict(metrics)
+    if "test_accuracy" not in artifact_metrics and "eval_accuracy" in metrics:
+        artifact_metrics["test_accuracy"] = metrics["eval_accuracy"]
+    return save_classification_artifact(
+        model=model,
+        tokenizer=tokenizer,
+        output_dir=Path(output_dir),
+        label_map=label_map,
+        config=artifact_config,
+        dataset_sizes=dataset_sizes,
+        metrics=artifact_metrics,
+        input_dir=Path(args.data_path),
+    )
+
+
+def main(argv=None):
     parser = argparse.ArgumentParser(description="Fine-tune DNABERT-2 for sequence classification")
     parser.add_argument('--data_path', type=str, default='examples/data',
                         help='Path to directory containing train.csv, dev.csv, test.csv')
@@ -192,20 +227,30 @@ def main():
     parser.add_argument('--output_dir', type=str, default='./results',
                         help='Directory to save model and results')
 
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     # Create output directory
     os.makedirs(args.output_dir, exist_ok=True)
 
     print("Loading data...")
     train_df, dev_df, test_df = load_data(args.data_path)
+    encoded_frames, label_map = encode_class_labels(
+        {
+            "train": train_df,
+            "dev": dev_df,
+            "test": test_df,
+        }
+    )
+    train_df = encoded_frames["train"]
+    dev_df = encoded_frames["dev"]
+    test_df = encoded_frames["test"]
 
     # Determine number of unique labels
-    all_labels = list(train_df['label']) + list(dev_df['label']) + list(test_df['label'])
-    num_labels = len(set(all_labels))
+    num_labels = len(label_map)
     print(f"Found {num_labels} unique labels")
 
     print("Loading model and tokenizer...")
+    set_global_seed(42)
     model, tokenizer = load_model_and_tokenizer(num_labels=num_labels, use_lora=args.use_lora)
 
     print("Creating datasets...")
@@ -240,14 +285,30 @@ def main():
 
     # Evaluate on test set
     test_results = evaluate_model(trainer, test_dataset)
+    artifact_manifest = save_model_artifact(
+        model=trainer.model,
+        tokenizer=tokenizer,
+        output_dir=args.output_dir,
+        label_map=label_map,
+        args=args,
+        dataset_sizes={
+            "train": len(train_dataset),
+            "dev": len(eval_dataset),
+            "test": len(test_dataset),
+        },
+        metrics=test_results,
+    )
 
     # Save results
     results_file = os.path.join(args.output_dir, 'test_results.txt')
     with open(results_file, 'w') as f:
         f.write(f"Test Accuracy: {test_results['eval_accuracy']:.4f}\n")
         f.write(f"Arguments: {args}\n")
+        f.write(f"Artifact: {artifact_manifest['artifact_dir']}\n")
 
     print(f"Training completed! Results saved to {args.output_dir}")
+    print(f"Model artifact saved to {artifact_manifest['artifact_dir']}")
+    return artifact_manifest
 
 if __name__ == "__main__":
     main()
