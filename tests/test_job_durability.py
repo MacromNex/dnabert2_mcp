@@ -211,6 +211,106 @@ def test_manager_reconciles_stale_running_job_without_signaling_reused_pid(
     assert signals_sent == []
 
 
+def test_reconciliation_requires_job_owner_marker_before_signaling(
+    monkeypatch,
+    tmp_path,
+):
+    import src.jobs.manager as manager_module
+    from src.jobs.manager import JobManager
+
+    pid = os.getpid()
+    start_time = JobManager._process_start_time_ticks(pid)
+    assert start_time
+    jobs_dir = tmp_path / "jobs"
+    job_id = "deadbeef"
+    job_dir = jobs_dir / job_id
+    job_dir.mkdir(parents=True)
+    (job_dir / "metadata.json").write_text(
+        json.dumps(
+            {
+                "job_id": job_id,
+                "job_name": "pid-reuse",
+                "status": "running",
+                "pid": pid,
+                "pid_start_time_ticks": start_time,
+                "process_role": "supervisor",
+            }
+        )
+    )
+    signals_sent = []
+    monkeypatch.delenv("DNABERT2_JOB_ID", raising=False)
+    monkeypatch.setattr(
+        manager_module.os,
+        "kill",
+        lambda target, sig: signals_sent.append(("kill", target, sig)),
+    )
+    monkeypatch.setattr(
+        manager_module.os,
+        "killpg",
+        lambda target, sig: signals_sent.append(("killpg", target, sig)),
+    )
+
+    manager = JobManager(jobs_dir=jobs_dir)
+    status = manager.get_job_status(job_id)
+
+    assert status["status"] == "failed"
+    assert signals_sent == []
+
+
+def test_reconciliation_terminates_verified_supervisor(tmp_path):
+    from src.jobs.manager import SUPERVISOR_PATH, JobManager
+
+    jobs_dir = tmp_path / "jobs"
+    job_id = "deadbeef"
+    job_dir = jobs_dir / job_id
+    job_dir.mkdir(parents=True)
+    environment = os.environ.copy()
+    environment.update(
+        {
+            "DNABERT2_JOB_ID": job_id,
+            "DNABERT2_SUPERVISOR_PARENT_PID": str(os.getpid()),
+        }
+    )
+    supervisor = subprocess.Popen(
+        [
+            sys.executable,
+            str(SUPERVISOR_PATH),
+            "--",
+            sys.executable,
+            "-c",
+            "import time; time.sleep(120)",
+        ],
+        env=environment,
+        start_new_session=True,
+    )
+    try:
+        start_time = JobManager._process_start_time_ticks(supervisor.pid)
+        assert start_time
+        (job_dir / "metadata.json").write_text(
+            json.dumps(
+                {
+                    "job_id": job_id,
+                    "job_name": "verified-orphan",
+                    "status": "running",
+                    "pid": supervisor.pid,
+                    "pid_start_time_ticks": start_time,
+                    "process_role": "supervisor",
+                }
+            )
+        )
+
+        manager = JobManager(jobs_dir=jobs_dir)
+        status = manager.get_job_status(job_id)
+        supervisor.wait(timeout=8)
+
+        assert status["status"] == "failed"
+        assert "terminated verified orphan process" in status["error"]
+        assert supervisor.poll() is not None
+    finally:
+        if supervisor.poll() is None:
+            force_kill(supervisor.pid)
+
+
 def test_worker_supervision_stops_job_when_server_parent_is_sigkilled(tmp_path):
     project = tmp_path / "project"
     scripts = project / "scripts"

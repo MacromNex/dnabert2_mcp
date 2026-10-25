@@ -608,21 +608,60 @@ class JobManager:
         process_stat = cls._read_process_stat(pid)
         return process_stat["start_time_ticks"] if process_stat else None
 
+    @staticmethod
+    def _process_environment(pid: int) -> Dict[str, str]:
+        try:
+            entries = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+        except (FileNotFoundError, PermissionError, ProcessLookupError):
+            return {}
+        environment = {}
+        for entry in entries:
+            key, separator, value = entry.partition(b"=")
+            if separator:
+                environment[key.decode(errors="replace")] = value.decode(
+                    errors="replace"
+                )
+        return environment
+
+    @staticmethod
+    def _process_command(pid: int) -> list[str]:
+        try:
+            entries = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+        except (FileNotFoundError, PermissionError, ProcessLookupError):
+            return []
+        return [
+            entry.decode(errors="replace")
+            for entry in entries
+            if entry
+        ]
+
     def _verified_job_process_is_alive(self, metadata: Dict[str, Any]) -> bool:
         pid = metadata.get("pid")
         expected_start = metadata.get("pid_start_time_ticks")
+        job_id = metadata.get("job_id")
         if (
             not isinstance(pid, int)
             or pid <= 1
             or not isinstance(expected_start, int)
             or expected_start <= 0
+            or metadata.get("process_role") != "supervisor"
+            or not isinstance(job_id, str)
         ):
             return False
         process_stat = self._read_process_stat(pid)
-        return bool(
+        if not (
             process_stat
             and process_stat["state"] not in {"Z", "X"}
             and process_stat["start_time_ticks"] == expected_start
+        ):
+            return False
+        environment = self._process_environment(pid)
+        if environment.get("DNABERT2_JOB_ID") != job_id:
+            return False
+        supervisor_path = str(SUPERVISOR_PATH.resolve())
+        return any(
+            os.path.realpath(argument) == supervisor_path
+            for argument in self._process_command(pid)
         )
 
     def _terminate_verified_job_process(self, metadata: Dict[str, Any]) -> bool:
