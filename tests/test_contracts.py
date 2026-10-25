@@ -425,7 +425,7 @@ def test_submit_tools_forward_advertised_controls(monkeypatch):
 
 
 def test_job_manager_serializes_boolean_flags_without_values(monkeypatch, tmp_path):
-    from src.jobs.manager import JobManager
+    from src.jobs.manager import JobManager, SUPERVISOR_PATH
 
     captured = {}
 
@@ -462,6 +462,9 @@ def test_job_manager_serializes_boolean_flags_without_values(monkeypatch, tmp_pa
 
     assert status is not None and status["status"] == "completed"
     assert captured["cmd"] == [
+        sys.executable,
+        str(SUPERVISOR_PATH),
+        "--",
         sys.executable,
         str(tmp_path / "worker.py"),
         "--visualize",

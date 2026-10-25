@@ -66,9 +66,10 @@ OUTPUT_CONTRACTS = {
         "suffixes": (".csv",),
     },
 }
-CANCEL_GRACE_SECONDS = 2.0
+CANCEL_GRACE_SECONDS = 3.0
 LOG_TAIL_MAX = 1000
 DEFAULT_STORAGE_ROOT = Path("/data1024")
+SUPERVISOR_PATH = Path(__file__).with_name("supervisor.py")
 
 
 class JobManager:
@@ -93,6 +94,7 @@ class JobManager:
         self._running_jobs: Dict[str, subprocess.Popen] = {}
         self._threads: Dict[str, threading.Thread] = {}
         atexit.register(self.shutdown)
+        self._reconcile_stale_jobs()
 
     def submit_job(
         self,
@@ -293,28 +295,62 @@ class JobManager:
                     metadata["started_at"] = datetime.now().isoformat()
                     self._save_metadata(job_id, metadata)
 
-                command = self._build_command(script_path, args)
-                log_file = job_dir / "job.log"
-                with log_file.open("w") as log:
-                    with self._lock:
-                        metadata = self._load_metadata_unlocked(job_id)
-                        if (
-                            job_id in self._cancel_requested
-                            or metadata.get("status") == JobStatus.CANCELLED.value
-                        ):
-                            self._finish_job(job_id, JobStatus.CANCELLED)
-                            return
-                        process = subprocess.Popen(
-                            command,
-                            stdout=log,
-                            stderr=subprocess.STDOUT,
-                            cwd=str(self._project_root(Path(script_path))),
-                            start_new_session=True,
-                        )
-                        self._running_jobs[job_id] = process
-                        metadata = self._load_metadata_unlocked(job_id)
-                        metadata["pid"] = process.pid
-                        self._save_metadata(job_id, metadata)
+                worker_command = self._build_command(script_path, args)
+                command = [
+                    sys.executable,
+                    str(SUPERVISOR_PATH),
+                    "--",
+                    *worker_command,
+                ]
+                directory_fd = self._open_job_dir_fd(job_id)
+                log_fd = -1
+                try:
+                    log_fd = os.open(
+                        "job.log",
+                        os.O_WRONLY
+                        | os.O_CREAT
+                        | os.O_TRUNC
+                        | getattr(os, "O_NOFOLLOW", 0),
+                        0o600,
+                        dir_fd=directory_fd,
+                    )
+                    with os.fdopen(log_fd, "w", encoding="utf-8") as log:
+                        log_fd = -1
+                        with self._lock:
+                            metadata = self._load_metadata_unlocked(job_id)
+                            if (
+                                job_id in self._cancel_requested
+                                or metadata.get("status")
+                                == JobStatus.CANCELLED.value
+                            ):
+                                self._finish_job(job_id, JobStatus.CANCELLED)
+                                return
+                            process_env = os.environ.copy()
+                            process_env["DNABERT2_SUPERVISOR_PARENT_PID"] = str(
+                                os.getpid()
+                            )
+                            process_env["DNABERT2_JOB_ID"] = job_id
+                            process = subprocess.Popen(
+                                command,
+                                stdout=log,
+                                stderr=subprocess.STDOUT,
+                                stdin=subprocess.DEVNULL,
+                                cwd=str(self._project_root(Path(script_path))),
+                                env=process_env,
+                                start_new_session=True,
+                            )
+                            self._running_jobs[job_id] = process
+                            metadata = self._load_metadata_unlocked(job_id)
+                            metadata["pid"] = process.pid
+                            metadata["pid_start_time_ticks"] = (
+                                self._process_start_time_ticks(process.pid)
+                            )
+                            metadata["process_role"] = "supervisor"
+                            self._save_metadata(job_id, metadata)
+                finally:
+                    if log_fd >= 0:
+                        os.close(log_fd)
+                    os.close(directory_fd)
 
                 return_code = process.wait()
                 with self._lock:
@@ -516,6 +552,130 @@ class JobManager:
             raise ValueError("invalid job_id")
         return job_dir
 
+    def _open_job_dir_fd(self, job_id: str) -> int:
+        """Open a validated job directory without following a replacement symlink."""
+        if not isinstance(job_id, str) or not JOB_ID_PATTERN.fullmatch(job_id):
+            raise ValueError("invalid job_id")
+        try:
+            directory_fd = os.open(
+                self.jobs_dir / job_id,
+                os.O_RDONLY
+                | getattr(os, "O_DIRECTORY", 0)
+                | getattr(os, "O_NOFOLLOW", 0),
+            )
+        except FileNotFoundError as exc:
+            raise ValueError(f"Job {job_id} not found") from exc
+        except OSError as exc:
+            raise ValueError("invalid job directory") from exc
+        try:
+            if not stat.S_ISDIR(os.fstat(directory_fd).st_mode):
+                raise ValueError("invalid job directory")
+        except Exception:
+            os.close(directory_fd)
+            raise
+        return directory_fd
+
+    @staticmethod
+    def _read_process_stat(pid: int) -> Optional[Dict[str, Any]]:
+        try:
+            stat_line = Path(f"/proc/{pid}/stat").read_text()
+        except (FileNotFoundError, PermissionError, ProcessLookupError):
+            return None
+        closing_parenthesis = stat_line.rfind(")")
+        if closing_parenthesis < 0:
+            return None
+        fields = stat_line[closing_parenthesis + 2 :].split()
+        if len(fields) < 20:
+            return None
+        try:
+            return {
+                "state": fields[0],
+                "ppid": int(fields[1]),
+                "pgrp": int(fields[2]),
+                "session": int(fields[3]),
+                "start_time_ticks": int(fields[19]),
+            }
+        except ValueError:
+            return None
+
+    @classmethod
+    def _process_start_time_ticks(cls, pid: int) -> Optional[int]:
+        process_stat = cls._read_process_stat(pid)
+        return process_stat["start_time_ticks"] if process_stat else None
+
+    def _verified_job_process_is_alive(self, metadata: Dict[str, Any]) -> bool:
+        pid = metadata.get("pid")
+        expected_start = metadata.get("pid_start_time_ticks")
+        if (
+            not isinstance(pid, int)
+            or pid <= 1
+            or not isinstance(expected_start, int)
+            or expected_start <= 0
+        ):
+            return False
+        process_stat = self._read_process_stat(pid)
+        return bool(
+            process_stat
+            and process_stat["state"] not in {"Z", "X"}
+            and process_stat["start_time_ticks"] == expected_start
+        )
+
+    def _terminate_verified_job_process(self, metadata: Dict[str, Any]) -> bool:
+        if not self._verified_job_process_is_alive(metadata):
+            return False
+        pid = metadata["pid"]
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError):
+            return False
+        deadline = time.monotonic() + CANCEL_GRACE_SECONDS
+        while time.monotonic() < deadline:
+            if not self._verified_job_process_is_alive(metadata):
+                return True
+            time.sleep(0.05)
+        if self._verified_job_process_is_alive(metadata):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+        return True
+
+    def _reconcile_stale_jobs(self) -> None:
+        for candidate in self.jobs_dir.iterdir():
+            if (
+                candidate.is_symlink()
+                or not candidate.is_dir()
+                or not JOB_ID_PATTERN.fullmatch(candidate.name)
+            ):
+                continue
+            try:
+                metadata = self._load_metadata_unlocked(candidate.name)
+            except (ValueError, OSError, json.JSONDecodeError):
+                continue
+            if not metadata or metadata.get("status") not in {
+                JobStatus.PENDING.value,
+                JobStatus.RUNNING.value,
+            }:
+                continue
+            previous_status = metadata["status"]
+            terminated = self._terminate_verified_job_process(metadata)
+            metadata["status"] = JobStatus.FAILED.value
+            metadata["completed_at"] = datetime.now().isoformat()
+            metadata["error"] = (
+                f"Recovered stale {previous_status} job after manager restart"
+                + (
+                    "; terminated verified orphan process"
+                    if terminated
+                    else "; no verified live orphan process"
+                )
+            )
+            try:
+                self._save_metadata(candidate.name, metadata)
+            except (ValueError, OSError) as exc:
+                logger.error(
+                    f"Could not reconcile stale job {candidate.name}: {exc}"
+                )
+
     def get_job_status(self, job_id: str) -> Dict[str, Any]:
         """Get status of a submitted job."""
         try:
@@ -575,16 +735,17 @@ class JobManager:
                 "error": f"tail must be an integer between 0 and {LOG_TAIL_MAX}",
             }
         try:
-            job_dir = self._job_dir(job_id)
+            directory_fd = self._open_job_dir_fd(job_id)
         except ValueError as exc:
             return {"status": "error", "error": str(exc)}
-        log_file = job_dir / "job.log"
         try:
             file_descriptor = os.open(
-                log_file,
+                "job.log",
                 os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0),
+                dir_fd=directory_fd,
             )
         except OSError:
+            os.close(directory_fd)
             return {"status": "error", "error": f"Log not found for job {job_id}"}
 
         try:
@@ -614,6 +775,7 @@ class JobManager:
         finally:
             if file_descriptor >= 0:
                 os.close(file_descriptor)
+            os.close(directory_fd)
 
         return {
             "status": "success",
@@ -740,36 +902,70 @@ class JobManager:
 
     def _save_metadata(self, job_id: str, metadata: Dict):
         """Atomically save job metadata to disk."""
-        meta_file = self._job_dir(job_id) / "metadata.json"
-        meta_file.parent.mkdir(parents=True, exist_ok=True)
-        temp_file = meta_file.with_name(
-            f".{meta_file.name}.{uuid.uuid4().hex}.tmp"
-        )
+        (self.jobs_dir / job_id).mkdir(exist_ok=True)
+        directory_fd = self._open_job_dir_fd(job_id)
+        temp_name = f".metadata.json.{uuid.uuid4().hex}.tmp"
+        temp_fd = -1
         try:
-            with temp_file.open("w") as handle:
+            temp_fd = os.open(
+                temp_name,
+                os.O_WRONLY
+                | os.O_CREAT
+                | os.O_EXCL
+                | getattr(os, "O_NOFOLLOW", 0),
+                0o600,
+                dir_fd=directory_fd,
+            )
+            with os.fdopen(temp_fd, "w", encoding="utf-8") as handle:
+                temp_fd = -1
                 json.dump(metadata, handle, indent=2)
                 handle.flush()
                 os.fsync(handle.fileno())
-            os.replace(temp_file, meta_file)
+            os.replace(
+                temp_name,
+                "metadata.json",
+                src_dir_fd=directory_fd,
+                dst_dir_fd=directory_fd,
+            )
+            os.fsync(directory_fd)
         finally:
-            if temp_file.exists():
-                temp_file.unlink()
+            if temp_fd >= 0:
+                os.close(temp_fd)
+            try:
+                os.unlink(temp_name, dir_fd=directory_fd)
+            except FileNotFoundError:
+                pass
+            os.close(directory_fd)
 
     def _load_metadata(self, job_id: str) -> Optional[Dict]:
         try:
-            self._job_dir(job_id)
             return self._load_metadata_unlocked(job_id)
         except (ValueError, OSError):
             return None
 
     def _load_metadata_unlocked(self, job_id: str) -> Optional[Dict]:
-        meta_file = self._job_dir(job_id) / "metadata.json"
-        if meta_file.is_symlink():
-            raise ValueError("invalid metadata file")
-        if meta_file.is_file():
-            with meta_file.open() as handle:
+        directory_fd = self._open_job_dir_fd(job_id)
+        metadata_fd = -1
+        try:
+            try:
+                metadata_fd = os.open(
+                    "metadata.json",
+                    os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0),
+                    dir_fd=directory_fd,
+                )
+            except FileNotFoundError:
+                return None
+            except OSError as exc:
+                raise ValueError("invalid metadata file") from exc
+            if not stat.S_ISREG(os.fstat(metadata_fd).st_mode):
+                raise ValueError("invalid metadata file")
+            with os.fdopen(metadata_fd, "r", encoding="utf-8") as handle:
+                metadata_fd = -1
                 return json.load(handle)
-        return None
+        finally:
+            if metadata_fd >= 0:
+                os.close(metadata_fd)
+            os.close(directory_fd)
 
 
 job_manager = JobManager()
