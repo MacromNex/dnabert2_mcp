@@ -71,6 +71,30 @@ def test_metadata_rename_fsyncs_job_directory(monkeypatch, tmp_path):
     assert directory_syncs
 
 
+def test_submit_fsyncs_parent_jobs_directory(monkeypatch, tmp_path):
+    import src.jobs.manager as manager_module
+    from src.jobs.manager import JobManager
+
+    manager = JobManager(jobs_dir=tmp_path / "jobs")
+    jobs_dir_stat = manager.jobs_dir.stat()
+    synced_directories = set()
+    real_fsync = manager_module.os.fsync
+
+    def track_fsync(file_descriptor):
+        file_stat = os.fstat(file_descriptor)
+        if stat.S_ISDIR(file_stat.st_mode):
+            synced_directories.add((file_stat.st_dev, file_stat.st_ino))
+        return real_fsync(file_descriptor)
+
+    monkeypatch.setattr(manager_module.os, "fsync", track_fsync)
+    script = tmp_path / "worker.py"
+    script.write_text("raise SystemExit(0)\n")
+
+    manager.submit_job(str(script), {}, "parent-fsync")
+
+    assert (jobs_dir_stat.st_dev, jobs_dir_stat.st_ino) in synced_directories
+
+
 def test_metadata_read_resists_job_directory_symlink_swap(monkeypatch, tmp_path):
     from src.jobs.manager import JobManager
 
@@ -110,6 +134,50 @@ def test_metadata_read_resists_job_directory_symlink_swap(monkeypatch, tmp_path)
     assert swapped is True
     assert result["status"] == "error"
     assert "OUTSIDE_SECRET" not in json.dumps(result)
+
+
+def test_special_files_do_not_block_job_inspection(tmp_path):
+    jobs_dir = tmp_path / "jobs"
+    probe = textwrap.dedent(
+        f"""
+        import json
+        import os
+        from pathlib import Path
+
+        from src.jobs.manager import JobManager
+
+        jobs_dir = Path({str(jobs_dir)!r})
+        manager = JobManager(jobs_dir=jobs_dir)
+        metadata_job = jobs_dir / "deadbeef"
+        metadata_job.mkdir()
+        os.mkfifo(metadata_job / "metadata.json")
+
+        log_job = jobs_dir / "cafebabe"
+        log_job.mkdir()
+        (log_job / "metadata.json").write_text(
+            json.dumps({{"job_id": "cafebabe", "status": "failed"}})
+        )
+        os.mkfifo(log_job / "job.log")
+
+        print(json.dumps({{
+            "metadata": manager.get_job_status("deadbeef"),
+            "log": manager.get_job_log("cafebabe", 1),
+        }}))
+        """
+    ).lstrip()
+
+    completed = subprocess.run(
+        [sys.executable, "-c", probe],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    payload = json.loads(completed.stdout)
+    assert payload["metadata"]["status"] == "error"
+    assert payload["log"]["status"] == "error"
 
 
 def test_cancel_kills_descendant_that_creates_new_session(tmp_path):
@@ -309,6 +377,161 @@ def test_reconciliation_terminates_verified_supervisor(tmp_path):
     finally:
         if supervisor.poll() is None:
             force_kill(supervisor.pid)
+
+
+def test_supervisor_sigkill_terminates_worker(tmp_path):
+    from src.jobs.manager import JobManager
+
+    project = tmp_path / "project"
+    scripts = project / "scripts"
+    scripts.mkdir(parents=True)
+    worker_pid_file = tmp_path / "worker.pid"
+    worker = scripts / "worker.py"
+    worker.write_text(
+        textwrap.dedent(
+            f"""
+            import os
+            import time
+            from pathlib import Path
+
+            Path({str(worker_pid_file)!r}).write_text(str(os.getpid()))
+            while True:
+                time.sleep(1)
+            """
+        ).lstrip()
+    )
+    manager = JobManager(jobs_dir=tmp_path / "jobs")
+    submitted = manager.submit_job(str(worker), {}, "supervisor-sigkill")
+    supervisor_pid = None
+    worker_pid = None
+
+    try:
+        wait_until(worker_pid_file.is_file, message="worker did not start")
+        worker_pid = int(worker_pid_file.read_text())
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            status = manager.get_job_status(submitted["job_id"])
+            supervisor_pid = status.get("pid")
+            if status.get("status") == "running" and supervisor_pid:
+                break
+            time.sleep(0.05)
+        assert supervisor_pid
+
+        os.kill(supervisor_pid, signal.SIGKILL)
+
+        wait_until(
+            lambda: not process_is_alive(worker_pid),
+            timeout=8,
+            message=f"worker {worker_pid} survived supervisor SIGKILL",
+        )
+    finally:
+        if supervisor_pid:
+            force_kill(supervisor_pid)
+        if worker_pid:
+            force_kill(worker_pid)
+        manager.shutdown()
+
+
+def test_worker_has_independent_parent_death_signal(tmp_path):
+    from src.jobs.manager import SUPERVISOR_PATH
+
+    worker_pid_file = tmp_path / "worker.pid"
+    worker_code = textwrap.dedent(
+        f"""
+        import signal
+        import time
+        from pathlib import Path
+
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        Path({str(worker_pid_file)!r}).write_text(str(__import__('os').getpid()))
+        while True:
+            time.sleep(1)
+        """
+    ).lstrip()
+    environment = os.environ.copy()
+    environment.update(
+        {
+            "DNABERT2_JOB_ID": "deadbeef",
+            "DNABERT2_SUPERVISOR_PARENT_PID": str(os.getpid()),
+        }
+    )
+    supervisor = subprocess.Popen(
+        [
+            sys.executable,
+            str(SUPERVISOR_PATH),
+            "--",
+            sys.executable,
+            "-c",
+            worker_code,
+        ],
+        env=environment,
+        start_new_session=True,
+    )
+    worker_pid = None
+
+    try:
+        wait_until(worker_pid_file.is_file, message="worker did not start")
+        worker_pid = int(worker_pid_file.read_text())
+
+        os.kill(supervisor.pid, signal.SIGKILL)
+
+        wait_until(
+            lambda: not process_is_alive(worker_pid),
+            timeout=8,
+            message=f"worker {worker_pid} survived direct supervisor SIGKILL",
+        )
+    finally:
+        force_kill(supervisor.pid)
+        if worker_pid:
+            force_kill(worker_pid)
+
+
+def test_second_manager_preserves_healthy_owner_job(tmp_path):
+    from src.jobs.manager import JobManager
+
+    project = tmp_path / "project"
+    scripts = project / "scripts"
+    scripts.mkdir(parents=True)
+    worker_pid_file = tmp_path / "worker.pid"
+    worker = scripts / "worker.py"
+    worker.write_text(
+        textwrap.dedent(
+            f"""
+            import os
+            import time
+            from pathlib import Path
+
+            Path({str(worker_pid_file)!r}).write_text(str(os.getpid()))
+            while True:
+                time.sleep(1)
+            """
+        ).lstrip()
+    )
+    jobs_dir = tmp_path / "jobs"
+    owner = JobManager(jobs_dir=jobs_dir)
+    submitted = owner.submit_job(str(worker), {}, "shared-jobs")
+    worker_pid = None
+
+    try:
+        wait_until(worker_pid_file.is_file, message="worker did not start")
+        worker_pid = int(worker_pid_file.read_text())
+        wait_until(
+            lambda: owner.get_job_status(submitted["job_id"]).get("status")
+            == "running",
+            message="owner job did not enter running state",
+        )
+
+        observer = JobManager(jobs_dir=jobs_dir)
+        owner_status = owner.get_job_status(submitted["job_id"])
+        observer_status = observer.get_job_status(submitted["job_id"])
+
+        assert owner_status["status"] == "running", owner_status
+        assert observer_status["status"] == "running", observer_status
+        assert process_is_alive(worker_pid)
+    finally:
+        if worker_pid:
+            force_kill(worker_pid)
+        owner.shutdown()
 
 
 def test_worker_supervision_stops_job_when_server_parent_is_sigkilled(tmp_path):

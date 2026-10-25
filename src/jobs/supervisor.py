@@ -35,6 +35,14 @@ def _configure_process_lifecycle() -> bool:
     return True
 
 
+def _configure_worker_pdeathsig(expected_parent_pid: int) -> None:
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(PR_SET_PDEATHSIG, signal.SIGKILL) != 0:
+        raise OSError(ctypes.get_errno(), "failed to set worker parent-death signal")
+    if os.getppid() != expected_parent_pid:
+        os._exit(125)
+
+
 def _process_table() -> dict[int, tuple[int, str]]:
     table = {}
     for entry in os.scandir("/proc"):
@@ -143,9 +151,13 @@ def main(argv: list[str]) -> int:
     if _cancel_requested:
         return 128 + int(_termination_signal)
 
+    supervisor_pid = os.getpid()
     try:
-        worker = subprocess.Popen(argv[2:])
-    except OSError as exc:
+        worker = subprocess.Popen(
+            argv[2:],
+            preexec_fn=lambda: _configure_worker_pdeathsig(supervisor_pid),
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
         print(f"failed to start job worker: {exc}", file=sys.stderr)
         return 127
 

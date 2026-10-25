@@ -98,6 +98,9 @@ class JobManager:
         self._cancel_requested: set[str] = set()
         self._running_jobs: Dict[str, subprocess.Popen] = {}
         self._threads: Dict[str, threading.Thread] = {}
+        self.owner_id = uuid.uuid4().hex
+        self.owner_pid = os.getpid()
+        self.owner_start_time_ticks = self._process_start_time_ticks(self.owner_pid)
         atexit.register(self.shutdown)
         self._reconcile_stale_jobs()
 
@@ -118,9 +121,14 @@ class JobManager:
                 args,
                 job_dir,
             )
+            job_token = uuid.uuid4().hex
             metadata = {
                 "job_id": job_id,
                 "job_name": job_name or f"job_{job_id}",
+                "owner_id": self.owner_id,
+                "owner_pid": self.owner_pid,
+                "owner_start_time_ticks": self.owner_start_time_ticks,
+                "job_token": job_token,
                 "script": str(resolved_script),
                 "project_root": str(self._project_root(resolved_script)),
                 "args": normalized_args,
@@ -141,6 +149,7 @@ class JobManager:
             }
             self._active_jobs.add(job_id)
             self._save_metadata(job_id, metadata)
+            self._fsync_jobs_directory()
 
         self._start_job(
             job_id,
@@ -315,6 +324,7 @@ class JobManager:
                         os.O_WRONLY
                         | os.O_CREAT
                         | os.O_TRUNC
+                        | getattr(os, "O_NONBLOCK", 0)
                         | getattr(os, "O_NOFOLLOW", 0),
                         0o600,
                         dir_fd=directory_fd,
@@ -335,6 +345,7 @@ class JobManager:
                                 os.getpid()
                             )
                             process_env["DNABERT2_JOB_ID"] = job_id
+                            process_env["DNABERT2_JOB_TOKEN"] = metadata["job_token"]
                             process = subprocess.Popen(
                                 command,
                                 stdout=log,
@@ -372,6 +383,7 @@ class JobManager:
                         exit_code=return_code,
                     )
                 elif return_code != 0:
+                    self._terminate_job_processes(job_id, metadata, process)
                     output_files = self._collect_artifacts(job_id, metadata)
                     self._finish_job(
                         job_id,
@@ -684,6 +696,76 @@ class JobManager:
                 pass
         return True
 
+    def _owner_is_alive(self, metadata: Dict[str, Any]) -> bool:
+        owner_pid = metadata.get("owner_pid")
+        owner_start = metadata.get("owner_start_time_ticks")
+        if (
+            not isinstance(owner_pid, int)
+            or owner_pid <= 1
+            or not isinstance(owner_start, int)
+            or owner_start <= 0
+        ):
+            return False
+        process_stat = self._read_process_stat(owner_pid)
+        return bool(
+            process_stat
+            and process_stat["state"] not in {"Z", "X"}
+            and process_stat["start_time_ticks"] == owner_start
+        )
+
+    def _marker_processes(self, job_id: str, job_token: str) -> set[int]:
+        processes = set()
+        for entry in Path("/proc").iterdir():
+            if not entry.name.isdigit():
+                continue
+            pid = int(entry.name)
+            if pid == os.getpid():
+                continue
+            environment = self._process_environment(pid)
+            if (
+                environment.get("DNABERT2_JOB_ID") == job_id
+                and environment.get("DNABERT2_JOB_TOKEN") == job_token
+            ):
+                processes.add(pid)
+        return processes
+
+    def _terminate_marked_job_processes(
+        self,
+        job_id: str,
+        job_token: Optional[str],
+    ) -> None:
+        if not isinstance(job_token, str) or not job_token:
+            return
+        processes = self._marker_processes(job_id, job_token)
+        if not processes:
+            return
+        for pid in processes:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except (ProcessLookupError, PermissionError):
+                pass
+        deadline = time.monotonic() + CANCEL_GRACE_SECONDS
+        while time.monotonic() < deadline:
+            processes = self._marker_processes(job_id, job_token)
+            if not processes:
+                return
+            time.sleep(0.05)
+        for pid in processes:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+
+    def _terminate_job_processes(
+        self,
+        job_id: str,
+        metadata: Dict[str, Any],
+        process: Optional[subprocess.Popen] = None,
+    ) -> None:
+        if process is not None:
+            self._terminate_process_group(process)
+        self._terminate_marked_job_processes(job_id, metadata.get("job_token"))
+
     def _reconcile_stale_jobs(self) -> None:
         for candidate in self.jobs_dir.iterdir():
             if (
@@ -701,8 +783,14 @@ class JobManager:
                 JobStatus.RUNNING.value,
             }:
                 continue
+            if self._owner_is_alive(metadata):
+                continue
             previous_status = metadata["status"]
             terminated = self._terminate_verified_job_process(metadata)
+            self._terminate_marked_job_processes(
+                candidate.name,
+                metadata.get("job_token"),
+            )
             metadata["status"] = JobStatus.FAILED.value
             metadata["completed_at"] = datetime.now().isoformat()
             metadata["error"] = (
@@ -785,7 +873,9 @@ class JobManager:
         try:
             file_descriptor = os.open(
                 "job.log",
-                os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0),
+                os.O_RDONLY
+                | getattr(os, "O_NONBLOCK", 0)
+                | getattr(os, "O_NOFOLLOW", 0),
                 dir_fd=directory_fd,
             )
         except OSError:
@@ -981,6 +1071,18 @@ class JobManager:
                 pass
             os.close(directory_fd)
 
+    def _fsync_jobs_directory(self) -> None:
+        directory_fd = os.open(
+            self.jobs_dir,
+            os.O_RDONLY
+            | getattr(os, "O_DIRECTORY", 0)
+            | getattr(os, "O_NOFOLLOW", 0),
+        )
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+
     def _load_metadata(self, job_id: str) -> Optional[Dict]:
         try:
             return self._load_metadata_unlocked(job_id)
@@ -994,7 +1096,9 @@ class JobManager:
             try:
                 metadata_fd = os.open(
                     "metadata.json",
-                    os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0),
+                    os.O_RDONLY
+                    | getattr(os, "O_NONBLOCK", 0)
+                    | getattr(os, "O_NOFOLLOW", 0),
                     dir_fd=directory_fd,
                 )
             except FileNotFoundError:
