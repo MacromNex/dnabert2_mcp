@@ -1,0 +1,29 @@
+{
+  "mcp_name": "dnabert2_mcp",
+  "image": "dnabert2_mcp:latest",
+  "image_size": "2.64GB",
+  "gpu": true,
+  "docker_args": ["--gpus", "all", "--ipc=host"],
+  "docker_volumes": [],
+  "weights_baked": [
+    "zhihan1996/DNABERT-2-117M @ 7bce263b15377fc15361f52cfab88f8b586abda0 (pytorch_model.bin + bert_layers.py remote code) in HF_HOME=/opt/hf, HF_HUB_OFFLINE=1"
+  ],
+  "smoke_test": {
+    "initialize": "pass",
+    "tools_list": 26,
+    "sync_call": {
+      "tool": "extract_dna_embeddings",
+      "result": "pass",
+      "evidence": "'Model loaded successfully!' then status success (not success_mock): examples/data/test.csv -> embeddings (15, 768) float32, mean 0.0037, std 0.093"
+    },
+    "async_job": {"tool": "submit_dna_embeddings", "result": "pass"}
+  },
+  "known_issues": [
+    "Locally the server env (env/, py3.10) had no torch/transformers, so the in-process tools always hit the mock fallback (src/server.py:271-301, scripts/extract_dna_embeddings_mock.py); the image uses one env with torch 1.13.1+cu117 / transformers 4.29.2 (from env_py3.8) so the real model runs.",
+    "Placeholder tools return status 'planned' without doing anything: generate_dna_sequences, predict_variant_effects, score_sequences and their submit_* forms (src/server.py:125-194, 772, 805, 872, 996, 1031, 1073; copied from an Evo2 template).",
+    "extract_dna_embeddings silently maps pooling 'cls' to 'mean' (src/server.py:258) and ignores batch_size/kmer/max_seq_length.",
+    "In-process tools print progress to stdout ('Loading DNABERT-2 model...', 24 lines per call), which appears as non-JSON lines on the MCP stdio stream; clients tolerate it.",
+    "accelerate 0.20.3 imports pkg_resources, so the image pins setuptools<70."
+  ],
+  "status": "success"
+}
